@@ -1,0 +1,19 @@
+[package]
+name = "egui-app"
+version = "0.1.0"
+edition = "2021"
+description = "A GUI example showing ti-emu-68k display buffer"
+publish = false
+
+[dependencies]
+eframe = "0.33"
+egui = "0.33"
+ti-emu-68k = { path = "../../ti-emu-68k", features = ["logging", "debugger"] }
+log = { workspace = true }
+
+[package.metadata]
+# This is an example binary crate for local use only; do not publish.
+
+[[bin]]
+name = "egui_app"
+path = "src/main.rs"

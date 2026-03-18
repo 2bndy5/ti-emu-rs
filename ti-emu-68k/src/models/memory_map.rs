@@ -1,0 +1,199 @@
+use crate::CalculatorModel;
+
+const DEFAULT_RAM_SIZE: usize = 256 * 1024;
+const DEFAULT_ROM_SIZE: usize = 2 * 1024 * 1024;
+const TI89_TITANIUM_ROM_SIZE: usize = 4 * 1024 * 1024;
+const TI92_FAMILY_RAM_SIZE: usize = 2 * 1024 * 1024;
+const TI92_FAMILY_ROM_SIZE: usize = 2 * 1024 * 1024;
+const LCD_REGISTER_BLOCK_SIZE: u32 = 0x20;
+const KEYBOARD_REGISTER_BLOCK_SIZE: u32 = 0x04;
+const INTERRUPT_REGISTER_BLOCK_SIZE: u32 = 0x02;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// TI-family memory map constants used for address decoding.
+pub struct TiMemoryMap {
+    /// ROM base address.
+    pub rom_base: u32,
+
+    /// ROM size in bytes.
+    pub rom_size: u32,
+
+    /// RAM base address.
+    pub ram_base: u32,
+
+    /// RAM size in bytes.
+    pub ram_size: u32,
+
+    /// LCD register block base address.
+    pub lcd_register_base: u32,
+
+    /// Keyboard register block base address.
+    pub keyboard_register_base: u32,
+
+    /// Interrupt register block base address.
+    pub interrupt_register_base: u32,
+
+    /// Interrupt register block size in bytes.
+    pub interrupt_register_size: u32,
+}
+
+impl TiMemoryMap {
+    /// Default TI-89 memory layout.
+    pub const DEFAULT: Self = Self {
+        rom_base: 0x0000_0000,
+        rom_size: DEFAULT_ROM_SIZE as u32,
+        ram_base: 0x0040_0000,
+        ram_size: DEFAULT_RAM_SIZE as u32,
+        lcd_register_base: 0x0060_0000,
+        keyboard_register_base: 0x0060_0018,
+        interrupt_register_base: 0x0060_001c,
+        interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+    };
+
+    /// TI-92 and TI-V200 memory layout.
+    pub const TI92_FAMILY: Self = Self {
+        rom_base: 0x0040_0000,
+        rom_size: TI92_FAMILY_ROM_SIZE as u32,
+        ram_base: 0x0000_0000,
+        ram_size: TI92_FAMILY_RAM_SIZE as u32,
+        lcd_register_base: 0x0060_0000,
+        keyboard_register_base: 0x0060_0018,
+        interrupt_register_base: 0x0060_0020,
+        interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+    };
+
+    /// TI-89 Titanium memory layout.
+    pub const TI89_TITANIUM: Self = Self {
+        // Titanium keeps a wider 4MB ROM decode while sharing the TI-89 low-memory
+        // boot-window remap behavior handled separately in machine-state logic.
+        rom_base: 0x0000_0000,
+        rom_size: TI89_TITANIUM_ROM_SIZE as u32,
+        ram_base: 0x0040_0000,
+        ram_size: DEFAULT_RAM_SIZE as u32,
+        lcd_register_base: 0x0060_0000,
+        keyboard_register_base: 0x0060_0018,
+        interrupt_register_base: 0x0060_001c,
+        interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+    };
+
+    /// Returns the default memory map for a given calculator model.
+    #[must_use]
+    pub const fn for_model(model: CalculatorModel) -> Self {
+        match model {
+            CalculatorModel::Ti89 => Self::DEFAULT,
+            CalculatorModel::Ti89Ti => Self::TI89_TITANIUM,
+            CalculatorModel::Ti92 | CalculatorModel::TiV200 => Self::TI92_FAMILY,
+        }
+    }
+
+    /// Returns end address (exclusive) for the LCD register block.
+    #[must_use]
+    pub const fn lcd_register_end(self) -> u32 {
+        self.lcd_register_base + LCD_REGISTER_BLOCK_SIZE
+    }
+
+    /// Returns end address (exclusive) for the keyboard register block.
+    #[must_use]
+    pub const fn keyboard_register_end(self) -> u32 {
+        self.keyboard_register_base + KEYBOARD_REGISTER_BLOCK_SIZE
+    }
+
+    /// Returns end address (exclusive) for the interrupt register block.
+    #[must_use]
+    pub const fn interrupt_register_end(self) -> u32 {
+        self.interrupt_register_base + self.interrupt_register_size
+    }
+
+    /// Resolves which memory region owns an address.
+    #[must_use]
+    pub const fn region_for(self, address: u32) -> MemoryRegion {
+        if address >= self.rom_base && address < self.rom_base + self.rom_size {
+            return MemoryRegion::Rom;
+        }
+
+        if address >= self.ram_base && address < self.ram_base + self.ram_size {
+            return MemoryRegion::Ram;
+        }
+
+        if address >= self.keyboard_register_base && address < self.keyboard_register_end() {
+            return MemoryRegion::KeyboardRegisters;
+        }
+
+        if self.interrupt_register_size != 0
+            && address >= self.interrupt_register_base
+            && address < self.interrupt_register_end()
+        {
+            return MemoryRegion::InterruptRegisters;
+        }
+
+        if address >= self.lcd_register_base && address < self.lcd_register_end() {
+            return MemoryRegion::LcdRegisters;
+        }
+
+        MemoryRegion::Unmapped
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Decoded TI-family memory region.
+pub enum MemoryRegion {
+    /// ROM image storage.
+    Rom,
+
+    /// System RAM.
+    Ram,
+
+    /// LCD control registers.
+    LcdRegisters,
+
+    /// Keyboard matrix and status registers.
+    KeyboardRegisters,
+
+    /// Interrupt control registers.
+    InterruptRegisters,
+
+    /// Unmapped address space.
+    Unmapped,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MemoryRegion, TiMemoryMap};
+    use crate::CalculatorModel;
+
+    #[test]
+    fn ti_memory_map_for_models_and_boundaries() {
+        let ti89 = TiMemoryMap::for_model(CalculatorModel::Ti89);
+        assert_eq!(ti89.rom_base, 0x0000_0000);
+        assert_eq!(ti89.ram_base, 0x0040_0000);
+        assert_eq!(ti89.lcd_register_base, 0x0060_0000);
+        assert_eq!(ti89.interrupt_register_base, 0x0060_001c);
+
+        assert_eq!(ti89.region_for(ti89.rom_base), MemoryRegion::Rom);
+        assert_eq!(ti89.region_for(ti89.ram_base), MemoryRegion::Ram);
+        assert_eq!(
+            ti89.region_for(ti89.lcd_register_base),
+            MemoryRegion::LcdRegisters
+        );
+        assert_eq!(
+            ti89.region_for(ti89.keyboard_register_base),
+            MemoryRegion::KeyboardRegisters
+        );
+
+        let ti92 = TiMemoryMap::for_model(CalculatorModel::Ti92);
+        assert_eq!(ti92.rom_base, 0x0040_0000);
+        assert_eq!(ti92.ram_base, 0x0000_0000);
+        assert_eq!(ti92.interrupt_register_base, 0x0060_0020);
+
+        assert_eq!(ti92.region_for(0x0000_1000), MemoryRegion::Ram);
+        assert_eq!(ti92.region_for(0x0020_0001), MemoryRegion::Unmapped);
+        assert_eq!(ti92.region_for(0x0040_0001), MemoryRegion::Rom);
+        assert_eq!(
+            ti92.region_for(0x0060_0020),
+            MemoryRegion::InterruptRegisters
+        );
+
+        let tiv200 = TiMemoryMap::for_model(CalculatorModel::TiV200);
+        assert_eq!(tiv200, ti92);
+    }
+}

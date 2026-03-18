@@ -1,0 +1,23 @@
+version: "0.2"
+words:
+  - autovector
+  - autovectored
+  - bitfield
+  - bitfields
+  - bitflag
+  - bitflags
+  - clippy
+  - cooldown
+  - Deque
+  - frontends
+  - longword
+  - MMIO
+  - readback
+  - scanline
+  - thiserror
+  - tiemu
+  - Tifl
+  - watchpoint
+  - watchpoints
+ignorePaths:
+  - examples/egui-app

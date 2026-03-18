@@ -1,1 +1,5 @@
-/target
+target/
+
+# do not check in ROM dumps
+examples/*.89u
+!examples/PedroM-89.89u

@@ -443,7 +443,10 @@ fn m68k_bus_reads_high_unmapped_space_as_tiemu_filler() {
 
     let frame = backend.step_cycles(8).unwrap();
     assert_eq!(frame.cycles_executed, 8);
-    assert_eq!(*observed.lock().expect("read probe observed lock"), Some(0x14));
+    assert_eq!(
+        *observed.lock().expect("read probe observed lock"),
+        Some(0x14)
+    );
 }
 
 #[test]
@@ -620,10 +623,18 @@ fn interrupt_register_raises_autovector_and_runs_handler() {
     backend.load_rom_bytes(&rom).unwrap();
     backend.reset().unwrap();
     backend.write_byte(target, 0xaa).unwrap();
-    backend.write_byte(0x64, ((irq1_handler >> 24) & 0xff) as u8).unwrap();
-    backend.write_byte(0x65, ((irq1_handler >> 16) & 0xff) as u8).unwrap();
-    backend.write_byte(0x66, ((irq1_handler >> 8) & 0xff) as u8).unwrap();
-    backend.write_byte(0x67, (irq1_handler & 0xff) as u8).unwrap();
+    backend
+        .write_byte(0x64, ((irq1_handler >> 24) & 0xff) as u8)
+        .unwrap();
+    backend
+        .write_byte(0x65, ((irq1_handler >> 16) & 0xff) as u8)
+        .unwrap();
+    backend
+        .write_byte(0x66, ((irq1_handler >> 8) & 0xff) as u8)
+        .unwrap();
+    backend
+        .write_byte(0x67, (irq1_handler & 0xff) as u8)
+        .unwrap();
 
     backend.write_byte(map.interrupt_register_base, 1).unwrap();
     let frame = backend.step_cycles(128).unwrap();

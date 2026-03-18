@@ -666,9 +666,7 @@ impl M68kBus for MachineState {
     fn write8(&mut self, address: u32, value: u8) -> Result<(), BackendError> {
         match self.write_byte(address, value) {
             Ok(()) => Ok(()),
-            Err(BackendError::AddressOutOfRange(addr)) if addr >= TIEMU_UNUSED_SPACE_BASE => {
-                Ok(())
-            }
+            Err(BackendError::AddressOutOfRange(addr)) if addr >= TIEMU_UNUSED_SPACE_BASE => Ok(()),
             Err(error) => Err(error),
         }
     }

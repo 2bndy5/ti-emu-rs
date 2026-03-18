@@ -180,7 +180,10 @@ mod tests {
 
         let probe = captured.lock().expect("backend probe lock");
         assert!(probe.envelopes.len() >= 2);
-        assert_eq!(probe.envelopes[0].schema_version, PROBE_EVENT_SCHEMA_VERSION);
+        assert_eq!(
+            probe.envelopes[0].schema_version,
+            PROBE_EVENT_SCHEMA_VERSION
+        );
         assert_eq!(probe.envelopes[0].sequence, 0);
         assert_eq!(probe.envelopes[1].sequence, 1);
     }

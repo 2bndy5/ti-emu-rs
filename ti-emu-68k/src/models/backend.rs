@@ -277,76 +277,37 @@ impl ModelBackend {
         Ok(bytes)
     }
 
-    /// Enables or disables model-specific periodic interrupt scaffold sources.
-    ///
-    /// This only affects non-TI-89 models where periodic interrupt delivery is
-    /// currently scaffolded in shared-core logic.
+    /// Deprecated shim retained for compatibility. Interrupt delivery is now
+    /// driven by shared `hw_update` logic and port `0x15` gating.
     pub fn set_model_interrupts_enabled(&mut self, enabled: bool) {
-        match self.model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => {}
-            CalculatorModel::Ti92 | CalculatorModel::TiV200 => {
-                let Some(profile) = self.state.model_interrupt_profile() else {
-                    return;
-                };
-                let value = if enabled { profile.enable_mask } else { 0 };
-                let _ = self
-                    .state
-                    .write_byte(self.state.memory_map.interrupt_register_base, value);
-            }
-        }
+        let _ = enabled;
     }
 
-    /// Returns the autovector interrupt level delivered for the model-specific periodic
-    /// interrupt scaffold, or `None` if the current model has no scaffold interrupt.
+    /// Returns `None`; model-specific scaffold interrupt levels are no longer used.
     #[must_use]
     pub fn model_interrupt_level(&self) -> Option<u8> {
-        ModelInterruptRegisterProfile::for_model(self.model).map(|p| p.interrupt_level)
+        None
     }
 
-    /// Returns whether model-specific periodic interrupt scaffold sources are enabled.
+    /// Returns `false`; scaffold interrupt control has been retired.
     #[must_use]
     pub fn model_interrupts_enabled(&self) -> bool {
-        match self.model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => false,
-            CalculatorModel::Ti92 | CalculatorModel::TiV200 => {
-                let Some(profile) = self.state.model_interrupt_profile() else {
-                    return false;
-                };
-                self.state
-                    .read_byte(self.state.memory_map.interrupt_register_base)
-                    .is_ok_and(|value| (value & profile.enable_mask) != 0)
-            }
-        }
+        false
     }
 
-    /// Returns the scaffold interrupt-control/status byte for TI-92/TI-V200.
-    ///
-    /// Bit 0 reflects periodic-source enable, and bit 7 reflects pending
-    /// periodic interrupt status.
+    /// Returns an error; scaffold interrupt control has been retired.
     pub fn model_interrupt_control_value(&self) -> Result<u8, BackendError> {
-        match self.model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => Err(BackendError::Unsupported(
-                "model interrupt scaffold control is not available on TI-89",
-            )),
-            CalculatorModel::Ti92 | CalculatorModel::TiV200 => self
-                .state
-                .read_byte(self.state.memory_map.interrupt_register_base),
-        }
+        Err(BackendError::Unsupported(
+            "model interrupt scaffold control has been retired",
+        ))
     }
 
-    /// Writes a scaffold interrupt-control byte for TI-92/TI-V200.
-    ///
-    /// Bit 0 controls periodic-source enable. Writing bit 7 clears pending
-    /// scaffold periodic-interrupt state.
+    /// Returns an error; scaffold interrupt control has been retired.
     pub fn write_model_interrupt_control(&mut self, value: u8) -> Result<(), BackendError> {
-        match self.model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => Err(BackendError::Unsupported(
-                "model interrupt scaffold control is not available on TI-89",
-            )),
-            CalculatorModel::Ti92 | CalculatorModel::TiV200 => self
-                .state
-                .write_byte(self.state.memory_map.interrupt_register_base, value),
-        }
+        let _ = value;
+        Err(BackendError::Unsupported(
+            "model interrupt scaffold control has been retired",
+        ))
     }
 
     fn run_cpu_budget(&mut self, cycles: u64) -> Result<u64, BackendError> {
@@ -572,10 +533,22 @@ impl ModelBackend {
         ));
         bytes.extend_from_slice(&self.state.model_interrupt_cycle_accumulator.to_be_bytes());
 
-        // Hardware update counters and timer prescaler (new fields for TIEmu compatibility)
+        // Hardware update counters and timer control register.
         bytes.extend_from_slice(&self.state.hw_update_counter.to_be_bytes());
         bytes.extend_from_slice(&self.state.hw_update_cycle_accumulator.to_be_bytes());
-        bytes.push(self.state.timer_prescaler_bits);
+        bytes.push(self.state.timer_control);
+        bytes.push(u8::from(self.state.keyboard_ai2_pending));
+        bytes.push(u8::from(self.state.keyboard_ai6_pending));
+        bytes.push(u8::from(self.state.keyboard_non_on_pressed_last_scan));
+        bytes.push(u8::from(self.state.keyboard_on_pressed_last_scan));
+        bytes.extend_from_slice(&self.state.ti89ti_io3);
+        bytes.extend_from_slice(&self.state.hw3_rtc_base_seconds.to_be_bytes());
+        bytes.push(self.state.hw3_rtc_base_16ths);
+        bytes.extend_from_slice(&self.state.hw3_rtc_reference_unix_ms.to_be_bytes());
+        bytes.push(u8::from(self.state.hw3_rtc_reference_valid));
+        bytes.push(self.state.flash_write_phase);
+        bytes.push(self.state.flash_write_ready);
+        bytes.push(self.state.flash_ret_or);
 
         bytes.extend_from_slice(&(self.state.rom.len() as u32).to_be_bytes());
         bytes.extend_from_slice(&self.state.rom);
@@ -650,10 +623,24 @@ impl ModelBackend {
             self.state.model_interrupt_cycle_accumulator = 0;
         }
 
-        // Hardware update counters and timer prescaler (new fields for TIEmu compatibility)
+        // Hardware update counters and timer control register.
         self.state.hw_update_counter = reader.read_u32()?;
         self.state.hw_update_cycle_accumulator = reader.read_u64()?;
-        self.state.timer_prescaler_bits = reader.read_u8()? & 0x03;
+        self.state.timer_control = reader.read_u8()?;
+        self.state.keyboard_ai2_pending = reader.read_u8()? != 0;
+        self.state.keyboard_ai6_pending = reader.read_u8()? != 0;
+        self.state.keyboard_non_on_pressed_last_scan = reader.read_u8()? != 0;
+        self.state.keyboard_on_pressed_last_scan = reader.read_u8()? != 0;
+        self.state
+            .ti89ti_io3
+            .copy_from_slice(reader.read_exact(256)?);
+        self.state.hw3_rtc_base_seconds = reader.read_u32()?;
+        self.state.hw3_rtc_base_16ths = reader.read_u8()? & 0x0f;
+        self.state.hw3_rtc_reference_unix_ms = reader.read_u64()?;
+        self.state.hw3_rtc_reference_valid = reader.read_u8()? != 0;
+        self.state.flash_write_phase = reader.read_u8()?;
+        self.state.flash_write_ready = reader.read_u8()?;
+        self.state.flash_ret_or = reader.read_u8()?;
 
         let rom_len = reader.read_u32()? as usize;
         if rom_len != self.state.rom.len() {
@@ -729,7 +716,19 @@ impl EmulationBackend for ModelBackend {
         self.state.cpu_halted = false;
         self.state.hw_update_counter = 0;
         self.state.hw_update_cycle_accumulator = 0;
-        self.state.timer_prescaler_bits = 1;
+        self.state.timer_control = 0;
+        self.state.keyboard_ai2_pending = false;
+        self.state.keyboard_ai6_pending = false;
+        self.state.keyboard_non_on_pressed_last_scan = false;
+        self.state.keyboard_on_pressed_last_scan = false;
+        self.state.ti89ti_io3 = [0; 256];
+        self.state.hw3_rtc_base_seconds = 0;
+        self.state.hw3_rtc_base_16ths = 0;
+        self.state.hw3_rtc_reference_unix_ms = 0;
+        self.state.hw3_rtc_reference_valid = false;
+        self.state.flash_write_phase = 0x50;
+        self.state.flash_write_ready = 0;
+        self.state.flash_ret_or = 0;
         self.cycle_accumulator = 0;
         self.debugger.paused = false;
         self.debugger.pending_single_step_budget = None;

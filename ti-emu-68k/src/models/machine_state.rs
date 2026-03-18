@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use super::{
     CalculatorModel,
@@ -22,6 +25,20 @@ const TI89_IO2_END: u32 = 0x007f_ffff;
 const TI89_FAMILY_IO_MASK: usize = 0xff;
 const TIEMU_UNUSED_SPACE_BASE: u32 = 0x0080_0000;
 const TIEMU_UNUSED_READ_VALUE: u8 = 0x14;
+const TIMER_CONTROL_MASTER_DISABLE: u8 = 0x80;
+const TIMER_CONTROL_AI3_ENABLE: u8 = 0x04;
+const TIMER_CONTROL_TIMER_INCREMENT_ENABLE: u8 = 0x08;
+const TIMER_CONTROL_OSC2_ENABLE: u8 = 0x02;
+const TIMER_CONTROL_LCD_DMA_ENABLE: u8 = 0x01;
+const FLASH_CMD_CLEAR_STATUS: u8 = 0x50;
+const FLASH_CMD_PROGRAM_SETUP_CONFIRM: u8 = 0x10;
+const FLASH_CMD_BLOCK_ERASE_SETUP: u8 = 0x20;
+const FLASH_CMD_BLOCK_ERASE_CONFIRM: u8 = 0xd0;
+const FLASH_CMD_READ_RESET: u8 = 0xff;
+const FLASH_CMD_READ_ID: u8 = 0x90;
+const FLASH_PROGRAM_PHASE: u8 = 0x51;
+const FLASH_BLOCK_ERASE_SIZE: usize = 64 * 1024;
+const FLASH_WRITE_READY_BYTES: u8 = 2;
 pub(super) const LCD_PIXEL_OFF: u8 = 0x00;
 pub(super) const LCD_PIXEL_ON: u8 = 0xff;
 
@@ -49,9 +66,19 @@ pub(super) struct MachineState {
     /// Cycle accumulator for hardware updates (incremented every CPU cycle).
     /// When this reaches the hw_update period, hw_update_counter increments.
     pub(super) hw_update_cycle_accumulator: u64,
-    /// Timer prescaler bits [5:4] from port 0x600015.
-    /// Maps to timer_mask: 0->0, 1->15, 2->127, 3->8191
-    pub(super) timer_prescaler_bits: u8,
+    pub(super) timer_control: u8,
+    pub(super) keyboard_ai2_pending: bool,
+    pub(super) keyboard_ai6_pending: bool,
+    pub(super) keyboard_non_on_pressed_last_scan: bool,
+    pub(super) keyboard_on_pressed_last_scan: bool,
+    pub(super) ti89ti_io3: [u8; 256],
+    pub(super) hw3_rtc_base_seconds: u32,
+    pub(super) hw3_rtc_base_16ths: u8,
+    pub(super) hw3_rtc_reference_unix_ms: u64,
+    pub(super) hw3_rtc_reference_valid: bool,
+    pub(super) flash_write_phase: u8,
+    pub(super) flash_write_ready: u8,
+    pub(super) flash_ret_or: u8,
     ti89_family_io1: [u8; 256],
     ti89_family_io2: [u8; 256],
 }
@@ -91,14 +118,275 @@ impl MachineState {
             cpu_halted: false,
             hw_update_counter: 0,
             hw_update_cycle_accumulator: 0,
-            timer_prescaler_bits: 1, // Default to mask=15 (bits[5:4]=01)
+            timer_control: 0,
+            keyboard_ai2_pending: false,
+            keyboard_ai6_pending: false,
+            keyboard_non_on_pressed_last_scan: false,
+            keyboard_on_pressed_last_scan: false,
+            ti89ti_io3: [0; 256],
+            hw3_rtc_base_seconds: 0,
+            hw3_rtc_base_16ths: 0,
+            hw3_rtc_reference_unix_ms: 0,
+            hw3_rtc_reference_valid: false,
+            flash_write_phase: FLASH_CMD_CLEAR_STATUS,
+            flash_write_ready: 0,
+            flash_ret_or: 0,
             ti89_family_io1: [0; 256],
             ti89_family_io2: [0; 256],
         }
     }
 
+    const fn keyboard_interrupts_supported(&self) -> bool {
+        matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti)
+    }
+
+    const fn titanium_io3_supported(&self) -> bool {
+        matches!(self.model, CalculatorModel::Ti89Ti)
+    }
+
+    fn hw3_rtc_now_unix_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_millis() as u64
+    }
+
+    fn hw3_rtc_reload_from_load_registers(&mut self) {
+        self.ti89ti_io3[0x45] = self.ti89ti_io3[0x44] & 0x0f;
+        self.ti89ti_io3[0x46] = self.ti89ti_io3[0x40];
+        self.ti89ti_io3[0x47] = self.ti89ti_io3[0x41];
+        self.ti89ti_io3[0x48] = self.ti89ti_io3[0x42];
+        self.ti89ti_io3[0x49] = self.ti89ti_io3[0x43];
+        self.hw3_rtc_base_seconds = u32::from_be_bytes([
+            self.ti89ti_io3[0x40],
+            self.ti89ti_io3[0x41],
+            self.ti89ti_io3[0x42],
+            self.ti89ti_io3[0x43],
+        ]);
+        self.hw3_rtc_base_16ths = self.ti89ti_io3[0x44] & 0x0f;
+        self.hw3_rtc_reference_unix_ms = Self::hw3_rtc_now_unix_ms();
+        self.hw3_rtc_reference_valid = true;
+    }
+
+    fn current_hw3_rtc_counting_bytes(&self) -> [u8; 5] {
+        if !self.titanium_io3_supported() || (self.ti89ti_io3[0x5f] & 0x01) == 0 {
+            return [
+                self.ti89ti_io3[0x45],
+                self.ti89ti_io3[0x46],
+                self.ti89ti_io3[0x47],
+                self.ti89ti_io3[0x48],
+                self.ti89ti_io3[0x49],
+            ];
+        }
+        if !self.hw3_rtc_reference_valid {
+            return [
+                self.ti89ti_io3[0x44] & 0x0f,
+                self.ti89ti_io3[0x40],
+                self.ti89ti_io3[0x41],
+                self.ti89ti_io3[0x42],
+                self.ti89ti_io3[0x43],
+            ];
+        }
+
+        let elapsed_ms = Self::hw3_rtc_now_unix_ms().saturating_sub(self.hw3_rtc_reference_unix_ms);
+        let total_16ths =
+            u64::from(self.hw3_rtc_base_16ths) + (elapsed_ms.saturating_mul(16) / 1000);
+        let seconds = u64::from(self.hw3_rtc_base_seconds) + (total_16ths / 16);
+        let seconds_bytes = (seconds as u32).to_be_bytes();
+
+        [
+            (total_16ths % 16) as u8,
+            seconds_bytes[0],
+            seconds_bytes[1],
+            seconds_bytes[2],
+            seconds_bytes[3],
+        ]
+    }
+
+    fn read_ti89ti_io3_register(&self, address: u32) -> Option<u8> {
+        if !self.titanium_io3_supported() {
+            return None;
+        }
+
+        let offset = address.checked_sub(self.memory_map.io3_register_base)? as usize;
+        if offset >= self.ti89ti_io3.len() {
+            return None;
+        }
+
+        if matches!(offset, 0x45..=0x49) {
+            return Some(self.current_hw3_rtc_counting_bytes()[offset - 0x45]);
+        }
+
+        Some(self.ti89ti_io3[offset])
+    }
+
+    fn write_ti89ti_io3_register(&mut self, address: u32, value: u8) -> bool {
+        if !self.titanium_io3_supported() {
+            return false;
+        }
+
+        let Some(offset) = address.checked_sub(self.memory_map.io3_register_base) else {
+            return false;
+        };
+        if offset >= self.ti89ti_io3.len() as u32 {
+            return false;
+        }
+
+        match offset {
+            0x44 => {
+                self.ti89ti_io3[0x44] = value & 0x0f;
+                true
+            }
+            0x45..=0x49 => true,
+            0x5f => {
+                let control = (value & 0x03) | 0x80;
+                self.ti89ti_io3[0x5f] = control;
+                if (control & 0x01) == 0 {
+                    self.ti89ti_io3[0x40] = 0;
+                    self.ti89ti_io3[0x41] = 0;
+                    self.ti89ti_io3[0x42] = 0;
+                    self.ti89ti_io3[0x43] = 0;
+                    self.ti89ti_io3[0x45] = 0;
+                    self.ti89ti_io3[0x46] = 0;
+                    self.ti89ti_io3[0x47] = 0;
+                    self.ti89ti_io3[0x48] = 0;
+                    self.ti89ti_io3[0x49] = 0;
+                    self.hw3_rtc_base_seconds = 0;
+                    self.hw3_rtc_base_16ths = 0;
+                    self.hw3_rtc_reference_unix_ms = 0;
+                    self.hw3_rtc_reference_valid = false;
+                } else if (control & 0x02) == 0 {
+                    self.hw3_rtc_reload_from_load_registers();
+                }
+                true
+            }
+            _ => {
+                self.ti89ti_io3[offset as usize] = value;
+                true
+            }
+        }
+    }
+
+    const fn timer_interrupts_master_disabled(&self) -> bool {
+        (self.timer_control & TIMER_CONTROL_MASTER_DISABLE) != 0
+    }
+
+    const fn ai3_enabled(&self) -> bool {
+        (self.timer_control & TIMER_CONTROL_AI3_ENABLE) != 0
+    }
+
+    const fn timer_increment_enabled(&self) -> bool {
+        (self.timer_control & TIMER_CONTROL_TIMER_INCREMENT_ENABLE) != 0
+    }
+
+    const fn timer_prescaler_bits(&self) -> u8 {
+        (self.timer_control >> 4) & 0x03
+    }
+
+    const fn timer_prescaler_mask(&self) -> u32 {
+        match self.timer_prescaler_bits() {
+            0 => 0,
+            1 => 15,
+            2 => 127,
+            _ => 8191,
+        }
+    }
+
+    const fn osc2_enabled(&self) -> bool {
+        (self.timer_control & TIMER_CONTROL_OSC2_ENABLE) != 0
+    }
+
+    const fn lcd_dma_enabled(&self) -> bool {
+        (self.timer_control & TIMER_CONTROL_LCD_DMA_ENABLE) != 0
+    }
+
     fn ti89_family_uses_broad_io(&self) -> bool {
         matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti)
+    }
+
+    const fn flash_supported(&self) -> bool {
+        matches!(
+            self.model,
+            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti | CalculatorModel::TiV200
+        )
+    }
+
+    const fn flash_manufacturer_code(&self) -> u8 {
+        if matches!(
+            self.model,
+            CalculatorModel::Ti89Ti | CalculatorModel::TiV200
+        ) {
+            0xb0
+        } else {
+            0x89
+        }
+    }
+
+    fn read_flash_rom_index(&self, rom_index: usize) -> u8 {
+        if self.flash_write_phase == FLASH_CMD_READ_ID {
+            return match rom_index & 0xffff {
+                0 => self.flash_manufacturer_code(),
+                1 => 0x00,
+                2 => 0xb5,
+                3 => 0x00,
+                _ => 0xff,
+            };
+        }
+
+        self.rom[rom_index] | self.flash_ret_or
+    }
+
+    fn write_flash_rom_index(&mut self, rom_index: usize, value: u8) {
+        if self.flash_write_ready > 0 {
+            self.rom[rom_index] &= value;
+            self.flash_write_ready -= 1;
+            self.flash_ret_or = 0xff;
+            return;
+        }
+
+        match value {
+            FLASH_CMD_CLEAR_STATUS => {
+                self.flash_write_phase = FLASH_CMD_CLEAR_STATUS;
+            }
+            FLASH_CMD_PROGRAM_SETUP_CONFIRM => {
+                if self.flash_write_phase == FLASH_CMD_CLEAR_STATUS {
+                    self.flash_write_phase = FLASH_PROGRAM_PHASE;
+                } else if self.flash_write_phase == FLASH_PROGRAM_PHASE {
+                    self.flash_write_ready = FLASH_WRITE_READY_BYTES;
+                    self.flash_write_phase = FLASH_CMD_CLEAR_STATUS;
+                }
+            }
+            FLASH_CMD_BLOCK_ERASE_SETUP => {
+                if self.flash_write_phase == FLASH_CMD_CLEAR_STATUS {
+                    self.flash_write_phase = FLASH_CMD_BLOCK_ERASE_SETUP;
+                }
+            }
+            FLASH_CMD_BLOCK_ERASE_CONFIRM => {
+                if self.flash_write_phase == FLASH_CMD_BLOCK_ERASE_SETUP {
+                    self.flash_write_phase = FLASH_CMD_BLOCK_ERASE_CONFIRM;
+                    self.flash_ret_or = 0xff;
+
+                    let block_start = rom_index & !(FLASH_BLOCK_ERASE_SIZE - 1);
+                    let block_end = block_start
+                        .saturating_add(FLASH_BLOCK_ERASE_SIZE)
+                        .min(self.rom.len());
+                    self.rom[block_start..block_end].fill(0xff);
+                }
+            }
+            FLASH_CMD_READ_RESET => {
+                if self.flash_write_phase == FLASH_CMD_CLEAR_STATUS
+                    || self.flash_write_phase == FLASH_CMD_READ_ID
+                {
+                    self.flash_write_ready = 0;
+                    self.flash_ret_or = 0;
+                    self.flash_write_phase = FLASH_CMD_CLEAR_STATUS;
+                }
+            }
+            FLASH_CMD_READ_ID => {
+                self.flash_write_phase = FLASH_CMD_READ_ID;
+            }
+            _ => {}
+        }
     }
 
     fn read_ti89_family_io_fallback(&self, address: u32) -> Option<u8> {
@@ -139,13 +427,6 @@ impl MachineState {
         false
     }
 
-    const fn scaffold_interrupt_level(&self) -> Option<u8> {
-        match ModelInterruptRegisterProfile::for_model(self.model) {
-            Some(profile) => Some(profile.interrupt_level),
-            None => None,
-        }
-    }
-
     pub(super) fn apply_pending_input(&mut self, model: CalculatorModel) {
         while let Some(message) = self.pending_input.pop_front() {
             self.active_keys.insert(message.pressed);
@@ -183,20 +464,15 @@ impl MachineState {
 
     /// Returns the hardware update period in CPU cycles based on model type.
     /// TIEmu: HW1=427, HW2=732, HW4=977
-    /// We use HW2 rate for all models as an approximation.
     fn hw_update_period_cycles(&self) -> u64 {
-        // This is a simplified model. Real TIEmu uses different rates for different hardware revisions.
-        // For now, use HW2 rate as default.
-        732
+        self.model.hw_update_period_cycles()
     }
 
     fn read_programmable_timer_port(&self, address: u32) -> Option<u8> {
         let offset = address.checked_sub(self.memory_map.lcd_register_base)?;
 
-        // Handle prescaler read at offset 0x15
         if offset == 0x15 {
-            // Return prescaler bits in their position [5:4]
-            return Some((self.timer_prescaler_bits & 0x03) << 4);
+            return Some(self.timer_control);
         }
 
         self.programmable_timer.read(offset)
@@ -234,23 +510,60 @@ impl MachineState {
     }
 
     pub(super) fn should_wake_halted_cpu(&self) -> bool {
+        if self.keyboard_ai2_pending || self.keyboard_ai6_pending {
+            return true;
+        }
+
         let pending = self.interrupts.pending_autovector_level;
-        if (1..=6).contains(&pending) {
-            return true;
-        }
-
-        if let Some(level) = self.scaffold_interrupt_level()
-            && (1..=6).contains(&level)
-            && self.model_interrupt_control.pending_periodic
-        {
-            return true;
-        }
-
-        false
+        (1..=6).contains(&pending)
     }
 
     pub(super) fn clear_cpu_halted(&mut self) {
         self.cpu_halted = false;
+    }
+
+    fn current_non_on_key_pressed(&self) -> bool {
+        self.keyboard
+            .pressed_columns_by_row
+            .iter()
+            .any(|&row| row != 0)
+    }
+
+    fn poll_keyboard_interrupts(&mut self) {
+        if !self.keyboard_interrupts_supported() {
+            return;
+        }
+
+        let non_on_pressed = self.current_non_on_key_pressed();
+        let on_pressed = self.keyboard.on_key_pressed;
+
+        if non_on_pressed && !self.keyboard_non_on_pressed_last_scan {
+            self.keyboard_ai2_pending = true;
+        }
+        if on_pressed && !self.keyboard_on_pressed_last_scan {
+            self.keyboard_ai6_pending = true;
+        }
+
+        self.keyboard_non_on_pressed_last_scan = non_on_pressed;
+        self.keyboard_on_pressed_last_scan = on_pressed;
+    }
+
+    fn acknowledge_keyboard_interrupt(&mut self, offset: u32) -> bool {
+        if !self.keyboard_interrupts_supported() {
+            return false;
+        }
+
+        match offset {
+            0x02 => {
+                self.keyboard_ai6_pending = false;
+                true
+            }
+            0x03 => {
+                self.keyboard_ai2_pending = false;
+                true
+            }
+            _ => false,
+        }
     }
 
     fn write_programmable_timer_port(&mut self, address: u32, value: u8) -> bool {
@@ -258,9 +571,12 @@ impl MachineState {
             return false;
         };
 
-        // Handle prescaler write at offset 0x15 (bits [5:4])
         if offset == 0x15 {
-            self.timer_prescaler_bits = (value >> 4) & 0x03;
+            let previous_lcd_dma_enabled = self.lcd_dma_enabled();
+            self.timer_control = value;
+            if previous_lcd_dma_enabled != self.lcd_dma_enabled() {
+                self.display_dirty = true;
+            }
             return true;
         }
 
@@ -275,7 +591,7 @@ impl MachineState {
         if address < TI89_BOOT_WINDOW_END {
             if self.ti89_boot_window_remapped_to_rom {
                 let index = (address as usize) % self.rom.len();
-                return self.rom.get(index).copied();
+                return Some(self.read_flash_rom_index(index));
             }
 
             let index = self.resolve_ti89_family_ram_index(address)?;
@@ -296,7 +612,13 @@ impl MachineState {
 
         if address < TI89_BOOT_WINDOW_END {
             if self.ti89_boot_window_remapped_to_rom {
-                return Some(Err(BackendError::ReadOnlyRegion(address)));
+                if !self.flash_supported() {
+                    return Some(Err(BackendError::ReadOnlyRegion(address)));
+                }
+
+                let index = (address as usize) % self.rom.len();
+                self.write_flash_rom_index(index, value);
+                return Some(Ok(()));
             }
 
             let index = self.resolve_ti89_family_ram_index(address)?;
@@ -421,7 +743,13 @@ impl MachineState {
         false
     }
 
-    pub(super) fn schedule_model_interrupts(&mut self, elapsed_cycles: u32, cpu_clock_hz: u32) {
+    pub(super) fn schedule_model_interrupts(&mut self, elapsed_cycles: u32, _cpu_clock_hz: u32) {
+        let osc2_enabled = self.osc2_enabled();
+        let ai3_enabled = self.ai3_enabled();
+        let timer_increment_enabled = self.timer_increment_enabled();
+        let timer_interrupts_master_disabled = self.timer_interrupts_master_disabled();
+        let timer_prescaler_mask = self.timer_prescaler_mask();
+
         // Update hardware counter for AI1/AI3 interrupt generation
         // This mimics TIEmu's hw_update() mechanism
         self.hw_update_cycle_accumulator = self
@@ -434,44 +762,34 @@ impl MachineState {
             self.hw_update_cycle_accumulator -= hw_update_period;
             self.hw_update_counter = self.hw_update_counter.wrapping_add(1);
 
-            // AI1: Fire every 64 hw_update() calls (~1024 Hz)
-            // Note: TIEmu's AI1 is independent of the programmable timer
-            if (self.hw_update_counter & 63) == 0 {
+            if osc2_enabled
+                && !timer_interrupts_master_disabled
+                && (self.hw_update_counter & 63) == 0
+            {
                 self.queue_autovector_interrupt(1);
             }
 
-            // AI3: Fire every 16384 hw_update() calls (~1 Hz)
-            if (self.hw_update_counter & 16383) == 0 {
+            if osc2_enabled
+                && ai3_enabled
+                && !timer_interrupts_master_disabled
+                && (self.hw_update_counter & 16383) == 0
+            {
                 self.queue_autovector_interrupt(3);
             }
-        }
 
-        // Keep old timer mechanism intact for AI5 and legacy AI1 behavior
-        let timer_events = self.programmable_timer.advance(elapsed_cycles);
-        if timer_events.auto_interrupt_5 {
-            self.queue_autovector_interrupt(5);
-        }
-        if timer_events.auto_interrupt_1 {
-            self.queue_autovector_interrupt(1);
-        }
+            if osc2_enabled
+                && timer_increment_enabled
+                && (self.hw_update_counter & timer_prescaler_mask) == 0
+            {
+                let timer_events = self.programmable_timer.advance_hardware_tick();
+                if timer_events.auto_interrupt_5 && !timer_interrupts_master_disabled {
+                    self.queue_autovector_interrupt(5);
+                }
+            }
 
-        if !self.model_interrupt_control.periodic_enabled() {
-            return;
-        }
-
-        let Some(profile) = ModelInterruptRegisterProfile::for_model(self.model) else {
-            return;
-        };
-
-        // TI-92/TI-V200 scaffold: deliver a low-rate periodic IRQ source.
-        let period_cycles = u64::from((cpu_clock_hz / profile.periodic_hz).max(1));
-        self.model_interrupt_cycle_accumulator = self
-            .model_interrupt_cycle_accumulator
-            .saturating_add(u64::from(elapsed_cycles));
-
-        if self.model_interrupt_cycle_accumulator >= period_cycles {
-            self.model_interrupt_cycle_accumulator %= period_cycles;
-            self.model_interrupt_control.mark_periodic_pending();
+            if (self.hw_update_counter & 127) == 0 {
+                self.poll_keyboard_interrupts();
+            }
         }
     }
 
@@ -507,16 +825,13 @@ impl MachineState {
         if let Some(value) = self.read_ti89_boot_window_byte(address) {
             return Ok(value);
         }
-        if let Some(value) = self.read_ti89_family_io_fallback(address) {
-            return Ok(value);
-        }
 
         match self.memory_map.region_for(address) {
             MemoryRegion::Rom => {
                 let index = self
                     .resolve_rom_index(address)
                     .ok_or(BackendError::AddressOutOfRange(address))?;
-                Ok(self.rom[index])
+                Ok(self.read_flash_rom_index(index))
             }
             MemoryRegion::Ram => {
                 let index = self
@@ -529,21 +844,29 @@ impl MachineState {
                 self.lcd
                     .read(offset, self.memory_map)
                     .or_else(|| self.read_model_lcd_alias(offset))
+                    .or_else(|| self.read_ti89_family_io_fallback(address))
                     .ok_or(BackendError::AddressOutOfRange(address))
             }
             MemoryRegion::KeyboardRegisters => {
                 let offset = address - self.memory_map.keyboard_register_base;
                 self.keyboard
                     .read(offset)
+                    .or_else(|| self.read_ti89_family_io_fallback(address))
                     .ok_or(BackendError::AddressOutOfRange(address))
             }
             MemoryRegion::InterruptRegisters => {
                 let offset = address - self.memory_map.interrupt_register_base;
                 self.interrupts
                     .read(offset)
+                    .or_else(|| self.read_ti89_family_io_fallback(address))
                     .ok_or(BackendError::AddressOutOfRange(address))
             }
-            MemoryRegion::Unmapped => Err(BackendError::AddressOutOfRange(address)),
+            MemoryRegion::Io3Registers => self
+                .read_ti89ti_io3_register(address)
+                .ok_or(BackendError::AddressOutOfRange(address)),
+            MemoryRegion::Unmapped => self
+                .read_ti89_family_io_fallback(address)
+                .ok_or(BackendError::AddressOutOfRange(address)),
         }
     }
 
@@ -563,15 +886,22 @@ impl MachineState {
         if self.write_programmable_timer_port(address, value) {
             return Ok(());
         }
-        if self.write_ti89_family_io_fallback(address, value) {
-            return Ok(());
-        }
         if let Some(result) = self.write_ti89_boot_window_byte(address, value) {
             return result;
         }
 
         match self.memory_map.region_for(address) {
-            MemoryRegion::Rom => Err(BackendError::ReadOnlyRegion(address)),
+            MemoryRegion::Rom => {
+                if !self.flash_supported() {
+                    return Err(BackendError::ReadOnlyRegion(address));
+                }
+
+                let index = self
+                    .resolve_rom_index(address)
+                    .ok_or(BackendError::AddressOutOfRange(address))?;
+                self.write_flash_rom_index(index, value);
+                Ok(())
+            }
             MemoryRegion::Ram => {
                 let index = self
                     .resolve_ram_index(address)
@@ -585,6 +915,7 @@ impl MachineState {
                 let previous_lcd = self.lcd;
                 if !self.lcd.write(offset, value, self.memory_map)
                     && !self.write_model_lcd_alias(offset, value)
+                    && !self.write_ti89_family_io_fallback(address, value)
                 {
                     return Err(BackendError::AddressOutOfRange(address));
                 }
@@ -596,7 +927,10 @@ impl MachineState {
             }
             MemoryRegion::KeyboardRegisters => {
                 let offset = address - self.memory_map.keyboard_register_base;
-                if !self.keyboard.write(offset, value) {
+                if !self.keyboard.write(offset, value)
+                    && !self.acknowledge_keyboard_interrupt(offset)
+                    && !self.write_ti89_family_io_fallback(address, value)
+                {
                     return Err(BackendError::AddressOutOfRange(address));
                 }
 
@@ -604,13 +938,28 @@ impl MachineState {
             }
             MemoryRegion::InterruptRegisters => {
                 let offset = address - self.memory_map.interrupt_register_base;
-                if !self.interrupts.write(offset, value) {
+                if !self.interrupts.write(offset, value)
+                    && !self.write_ti89_family_io_fallback(address, value)
+                {
                     return Err(BackendError::AddressOutOfRange(address));
                 }
 
                 Ok(())
             }
-            MemoryRegion::Unmapped => Err(BackendError::AddressOutOfRange(address)),
+            MemoryRegion::Io3Registers => {
+                if self.write_ti89ti_io3_register(address, value) {
+                    Ok(())
+                } else {
+                    Err(BackendError::AddressOutOfRange(address))
+                }
+            }
+            MemoryRegion::Unmapped => {
+                if self.write_ti89_family_io_fallback(address, value) {
+                    Ok(())
+                } else {
+                    Err(BackendError::AddressOutOfRange(address))
+                }
+            }
         }
     }
 
@@ -619,6 +968,11 @@ impl MachineState {
     }
 
     pub(super) fn refresh_display_from_vram(&mut self) {
+        if !self.lcd_dma_enabled() {
+            self.display.clear(LCD_PIXEL_OFF);
+            return;
+        }
+
         let width = self.display.geometry().width;
         let height = self.display.geometry().height;
         let bytes_per_row = usize::from(self.lcd.row_stride_bytes);
@@ -672,19 +1026,44 @@ impl M68kBus for MachineState {
     }
 
     fn take_autovector_interrupt(&mut self) -> Option<u8> {
-        if let Some(level) = self.scaffold_interrupt_level()
-            && self.model_interrupt_control.take_periodic_pending()
-        {
-            return Some(level);
-        }
+        let register_level = self.interrupts.pending_autovector_level;
+        let keyboard_level = if self.keyboard_ai6_pending {
+            6
+        } else if self.keyboard_ai2_pending {
+            2
+        } else {
+            0
+        };
+        let highest_level = register_level.max(keyboard_level);
 
-        self.interrupts.take_pending_autovector_interrupt()
+        match highest_level {
+            0 => None,
+            6 if self.keyboard_ai6_pending => {
+                self.keyboard_ai6_pending = false;
+                Some(6)
+            }
+            2 if self.keyboard_ai2_pending && highest_level >= register_level => {
+                self.keyboard_ai2_pending = false;
+                Some(2)
+            }
+            level if level == register_level => self.interrupts.take_pending_autovector_interrupt(),
+            _ => None,
+        }
     }
 
     fn requeue_autovector_interrupt(&mut self, level: u8) {
-        if self.scaffold_interrupt_level() == Some(level & 0x07) {
-            self.model_interrupt_control.mark_periodic_pending();
-            return;
+        if self.keyboard_interrupts_supported() {
+            match level & 0x07 {
+                2 => {
+                    self.keyboard_ai2_pending = true;
+                    return;
+                }
+                6 => {
+                    self.keyboard_ai6_pending = true;
+                    return;
+                }
+                _ => {}
+            }
         }
 
         self.queue_autovector_interrupt(level);

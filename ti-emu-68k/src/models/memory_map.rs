@@ -8,6 +8,7 @@ const TIV200_ROM_SIZE: usize = 4 * 1024 * 1024;
 const LCD_REGISTER_BLOCK_SIZE: u32 = 0x20;
 const KEYBOARD_REGISTER_BLOCK_SIZE: u32 = 0x04;
 const INTERRUPT_REGISTER_BLOCK_SIZE: u32 = 0x02;
+const IO3_REGISTER_BLOCK_SIZE: u32 = 0x100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// TI-family memory map constants used for address decoding.
@@ -38,6 +39,12 @@ pub struct TiMemoryMap {
 
     /// Interrupt register block size in bytes.
     pub interrupt_register_size: u32,
+
+    /// TI-89 Titanium IO3 register block base address.
+    pub io3_register_base: u32,
+
+    /// TI-89 Titanium IO3 register block size in bytes.
+    pub io3_register_size: u32,
 }
 
 impl TiMemoryMap {
@@ -52,6 +59,8 @@ impl TiMemoryMap {
         keyboard_register_base: 0x0060_0018,
         interrupt_register_base: 0x0060_001c,
         interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+        io3_register_base: 0,
+        io3_register_size: 0,
     };
 
     /// TI-92 Plus memory layout.
@@ -65,6 +74,8 @@ impl TiMemoryMap {
         keyboard_register_base: 0x0060_0018,
         interrupt_register_base: 0x0060_0020,
         interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+        io3_register_base: 0,
+        io3_register_size: 0,
     };
 
     /// TI-V200 memory layout.
@@ -78,6 +89,8 @@ impl TiMemoryMap {
         keyboard_register_base: 0x0060_0018,
         interrupt_register_base: 0x0060_0020,
         interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+        io3_register_base: 0,
+        io3_register_size: 0,
     };
 
     /// TI-89 Titanium memory layout.
@@ -91,6 +104,8 @@ impl TiMemoryMap {
         keyboard_register_base: 0x0060_0018,
         interrupt_register_base: 0x0060_001c,
         interrupt_register_size: INTERRUPT_REGISTER_BLOCK_SIZE,
+        io3_register_base: 0x0071_0000,
+        io3_register_size: IO3_REGISTER_BLOCK_SIZE,
     };
 
     /// Returns the default memory map for a given calculator model.
@@ -120,6 +135,12 @@ impl TiMemoryMap {
     #[must_use]
     pub const fn interrupt_register_end(self) -> u32 {
         self.interrupt_register_base + self.interrupt_register_size
+    }
+
+    /// Returns end address (exclusive) for the IO3 register block.
+    #[must_use]
+    pub const fn io3_register_end(self) -> u32 {
+        self.io3_register_base + self.io3_register_size
     }
 
     /// Resolves which memory region owns an address.
@@ -160,6 +181,13 @@ impl TiMemoryMap {
             return MemoryRegion::InterruptRegisters;
         }
 
+        if self.io3_register_size != 0
+            && address >= self.io3_register_base
+            && address < self.io3_register_end()
+        {
+            return MemoryRegion::Io3Registers;
+        }
+
         if address >= self.lcd_register_base && address < self.lcd_register_end() {
             return MemoryRegion::LcdRegisters;
         }
@@ -185,6 +213,9 @@ pub enum MemoryRegion {
 
     /// Interrupt control registers.
     InterruptRegisters,
+
+    /// TI-89 Titanium IO3 / RTC registers.
+    Io3Registers,
 
     /// Unmapped address space.
     Unmapped,
@@ -237,6 +268,7 @@ mod tests {
         assert_eq!(ti89ti.region_for(0x0020_0055), MemoryRegion::Ram);
         assert_eq!(ti89ti.region_for(0x0040_0055), MemoryRegion::Ram);
         assert_eq!(ti89ti.region_for(0x0080_0000), MemoryRegion::Rom);
+        assert_eq!(ti89ti.region_for(0x0071_0000), MemoryRegion::Io3Registers);
         assert_eq!(ti89ti.region_for(0x0010_0000), MemoryRegion::Unmapped);
     }
 }

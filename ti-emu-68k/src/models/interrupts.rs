@@ -21,23 +21,10 @@ pub(super) struct ModelInterruptRegisterProfile {
 impl ModelInterruptRegisterProfile {
     pub(super) const fn for_model(model: CalculatorModel) -> Option<Self> {
         match model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => None,
-            CalculatorModel::Ti92 => Some(Self {
-                control_offset: 0x00,
-                status_offset: 0x01,
-                enable_mask: ModelInterruptControl::PERIODIC_ENABLE_MASK,
-                pending_mask: ModelInterruptControl::PERIODIC_PENDING_MASK,
-                periodic_hz: 200,
-                interrupt_level: 1,
-            }),
-            CalculatorModel::TiV200 => Some(Self {
-                control_offset: 0x00,
-                status_offset: 0x01,
-                enable_mask: ModelInterruptControl::PERIODIC_ENABLE_MASK,
-                pending_mask: ModelInterruptControl::PERIODIC_PENDING_MASK,
-                periodic_hz: 100,
-                interrupt_level: 2,
-            }),
+            CalculatorModel::Ti89
+            | CalculatorModel::Ti89Ti
+            | CalculatorModel::Ti92
+            | CalculatorModel::TiV200 => None,
         }
     }
 }
@@ -85,17 +72,6 @@ impl ModelInterruptControl {
                 0
             }
     }
-
-    pub(super) fn mark_periodic_pending(&mut self) {
-        self.pending_periodic = true;
-    }
-
-    pub(super) fn take_periodic_pending(&mut self) -> bool {
-        let pending = self.pending_periodic;
-        self.pending_periodic = false;
-        pending
-    }
-
     pub(super) fn clear_periodic_pending(&mut self) {
         self.pending_periodic = false;
     }

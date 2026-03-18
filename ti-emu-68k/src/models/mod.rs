@@ -68,4 +68,15 @@ impl CalculatorModel {
             },
         }
     }
+
+    /// Returns the TiEmu-style hardware update period in CPU cycles.
+    #[must_use]
+    pub const fn hw_update_period_cycles(self) -> u64 {
+        match self {
+            // TI-92 is the only currently supported HW1-family model.
+            Self::Ti92 => 427,
+            // TI-89, TI-89 Titanium (HW3), and V200 use the HW2 cadence in TiEmu.
+            Self::Ti89 | Self::Ti89Ti | Self::TiV200 => 732,
+        }
+    }
 }

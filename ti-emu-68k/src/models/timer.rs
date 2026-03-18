@@ -1,6 +1,5 @@
 pub(super) const PROGRAMMABLE_TIMER_HIGH_OFFSET: u32 = 0x16;
 pub(super) const PROGRAMMABLE_TIMER_LOW_OFFSET: u32 = 0x17;
-pub(super) const PROGRAMMABLE_TIMER_TICK_CYCLES: u64 = 6_250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Core timing configuration for CPU and LCD scheduling.
@@ -45,7 +44,7 @@ pub(crate) struct ProgrammableTimer {
 impl ProgrammableTimer {
     pub(super) const fn new() -> Self {
         Self {
-            init_value: 0xb2,
+            init_value: 0,
             current_value: 0,
             cycle_accumulator: 0,
         }
@@ -64,31 +63,23 @@ impl ProgrammableTimer {
             PROGRAMMABLE_TIMER_HIGH_OFFSET => true,
             PROGRAMMABLE_TIMER_LOW_OFFSET => {
                 self.init_value = value;
+                self.current_value = value;
                 true
             }
             _ => false,
         }
     }
 
-    pub(super) fn advance(&mut self, elapsed_cycles: u32) -> ProgrammableTimerEvents {
-        self.cycle_accumulator = self
-            .cycle_accumulator
-            .saturating_add(u64::from(elapsed_cycles));
-
+    pub(super) fn advance_hardware_tick(&mut self) -> ProgrammableTimerEvents {
         let mut events = ProgrammableTimerEvents::default();
-        while self.cycle_accumulator >= PROGRAMMABLE_TIMER_TICK_CYCLES {
-            self.cycle_accumulator -= PROGRAMMABLE_TIMER_TICK_CYCLES;
+        if self.current_value == 0 {
+            self.current_value = self.init_value;
+        } else {
+            self.current_value = self.current_value.wrapping_add(1);
+        }
 
-            if self.current_value == 0 {
-                self.current_value = self.init_value;
-                events.auto_interrupt_5 = true;
-            } else {
-                self.current_value = self.current_value.wrapping_add(1);
-            }
-
-            if (self.current_value & 0x03) == 0 {
-                events.auto_interrupt_1 = true;
-            }
+        if self.current_value == 0 {
+            events.auto_interrupt_5 = true;
         }
 
         events
@@ -97,6 +88,5 @@ impl ProgrammableTimer {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProgrammableTimerEvents {
-    pub(super) auto_interrupt_1: bool,
     pub(super) auto_interrupt_5: bool,
 }

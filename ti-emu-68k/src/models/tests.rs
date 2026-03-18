@@ -1,36 +1,13 @@
 use crate::EmulationBackend;
+use crate::cpu68k::NullM68kCore;
 
 use super::{EmulationTiming, ModelBackend, machine_state::LCD_PIXEL_ON};
 
-const HW2_UPDATE_TICK_CYCLES: u64 = 732;
-
 use crate::{
     BackendError, CalculatorModel, InputMessage, KeyMask, M68k, M68kBus, M68kCore, M68kDebugEvent,
-    M68kDebugProbe, MemoryRegion, NullM68kCore, RomImage, TiMemoryMap,
+    M68kDebugProbe, RomImage, TiMemoryMap,
 };
-#[cfg(feature = "debugger")]
-use crate::{EmulationProbe, PROBE_EVENT_SCHEMA_VERSION, ProbeEvent, ProbeEventEnvelope};
-use std::{
-    env, fs,
-    sync::{Arc, Mutex},
-    time::SystemTime,
-};
-
-struct IdleCore;
-
-impl M68kCore for IdleCore {
-    fn reset(&mut self, _bus: &mut dyn M68kBus) -> Result<(), BackendError> {
-        Ok(())
-    }
-
-    fn execute_cycles(
-        &mut self,
-        _bus: &mut dyn M68kBus,
-        cycle_budget: u32,
-    ) -> Result<u32, BackendError> {
-        Ok(cycle_budget)
-    }
-}
+use std::sync::{Arc, Mutex};
 
 struct CountingCore {
     calls: Arc<Mutex<u32>>,
@@ -64,25 +41,6 @@ struct ReadProbeCore {
 
 struct RecordingCpuProbe {
     events: Arc<Mutex<Vec<M68kDebugEvent>>>,
-}
-
-#[cfg(feature = "debugger")]
-#[derive(Default)]
-struct RecordingBackendProbe {
-    events: Vec<ProbeEvent>,
-    envelopes: Vec<ProbeEventEnvelope>,
-}
-
-#[cfg(feature = "debugger")]
-impl EmulationProbe for RecordingBackendProbe {
-    fn on_event(&mut self, _model: CalculatorModel, event: &ProbeEvent) {
-        self.events.push(event.clone());
-    }
-
-    fn on_event_envelope(&mut self, envelope: &ProbeEventEnvelope) {
-        self.envelopes.push(envelope.clone());
-        self.events.push(envelope.event.clone());
-    }
 }
 
 impl M68kDebugProbe for RecordingCpuProbe {
@@ -127,27 +85,6 @@ fn write_be_u32(buffer: &mut [u8], offset: usize, value: u32) {
     buffer[offset + 1] = ((value >> 16) & 0xff) as u8;
     buffer[offset + 2] = ((value >> 8) & 0xff) as u8;
     buffer[offset + 3] = (value & 0xff) as u8;
-}
-
-#[test]
-fn decodes_core_ti89_regions() {
-    let map = TiMemoryMap::DEFAULT;
-
-    assert_eq!(map.region_for(map.rom_base), MemoryRegion::Rom);
-    assert_eq!(map.region_for(map.ram_base), MemoryRegion::Ram);
-    assert_eq!(
-        map.region_for(map.lcd_register_base),
-        MemoryRegion::LcdRegisters
-    );
-    assert_eq!(
-        map.region_for(map.keyboard_register_base),
-        MemoryRegion::KeyboardRegisters
-    );
-    assert_eq!(
-        map.region_for(map.interrupt_register_base),
-        MemoryRegion::InterruptRegisters
-    );
-    assert_eq!(map.region_for(0x00ff_ffff), MemoryRegion::Unmapped);
 }
 
 #[test]
@@ -281,42 +218,6 @@ fn ti92_rom_writes_remain_read_only() {
 }
 
 #[test]
-fn tiv200_does_not_generate_scaffold_interrupts_when_port_0x15_is_disabled() {
-    let mut backend = ModelBackend::with_model_cpu_and_timing(
-        CalculatorModel::TiV200,
-        Box::new(IdleCore),
-        EmulationTiming {
-            cpu_clock_hz: 12_000_000,
-            lcd_refresh_hz: 70,
-        },
-    );
-
-    let _ = backend.step_cycles(12_000_000).unwrap();
-    assert_eq!(backend.state.take_autovector_interrupt(), None);
-}
-
-#[test]
-fn tiv200_auto_interrupt_1_uses_port_0x15_gating() {
-    let mut backend = ModelBackend::with_model_cpu_and_timing(
-        CalculatorModel::TiV200,
-        Box::new(IdleCore),
-        EmulationTiming {
-            cpu_clock_hz: 12_000_000,
-            lcd_refresh_hz: 70,
-        },
-    );
-    let base = TiMemoryMap::for_model(CalculatorModel::TiV200).lcd_register_base;
-
-    backend.write_byte(base + 0x15, 0x02).unwrap();
-    let _ = backend.step_cycles(732 * 64).unwrap();
-    assert_eq!(backend.state.take_autovector_interrupt(), Some(1));
-
-    backend.write_byte(base + 0x15, 0x82).unwrap();
-    let _ = backend.step_cycles(732 * 64).unwrap();
-    assert_eq!(backend.state.take_autovector_interrupt(), None);
-}
-
-#[test]
 fn ti89_backend_can_install_and_clear_cpu_debug_probe() {
     let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
     let captured = Arc::new(Mutex::new(Vec::<M68kDebugEvent>::new()));
@@ -364,48 +265,6 @@ fn ti89_backend_can_install_and_clear_cpu_debug_probe() {
 
     let events_after_clear = captured.lock().expect("probe events lock").clone();
     assert_eq!(events_after_clear.len(), 2);
-}
-
-#[cfg(feature = "debugger")]
-#[test]
-fn ti89_backend_probe_envelopes_use_stable_schema_and_sequence() {
-    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
-    let captured = Arc::new(Mutex::new(RecordingBackendProbe::default()));
-
-    struct SharedProbe {
-        shared: Arc<Mutex<RecordingBackendProbe>>,
-    }
-
-    impl EmulationProbe for SharedProbe {
-        fn on_event(&mut self, model: CalculatorModel, event: &ProbeEvent) {
-            self.shared
-                .lock()
-                .expect("backend probe lock")
-                .on_event(model, event);
-        }
-
-        fn on_event_envelope(&mut self, envelope: &ProbeEventEnvelope) {
-            self.shared
-                .lock()
-                .expect("backend probe lock")
-                .on_event_envelope(envelope);
-        }
-    }
-
-    backend.set_probe(Box::new(SharedProbe {
-        shared: Arc::clone(&captured),
-    }));
-
-    backend.step_cycles(1).unwrap();
-
-    let probe = captured.lock().expect("backend probe lock");
-    assert!(probe.envelopes.len() >= 2);
-    assert_eq!(
-        probe.envelopes[0].schema_version,
-        PROBE_EVENT_SCHEMA_VERSION
-    );
-    assert_eq!(probe.envelopes[0].sequence, 0);
-    assert_eq!(probe.envelopes[1].sequence, 1);
 }
 
 #[test]
@@ -649,210 +508,6 @@ fn port_0x05_halts_cpu_until_wake_interrupt() {
 }
 
 #[test]
-fn programmable_timer_port_exposes_current_value_on_low_byte() {
-    let backend = ModelBackend::new();
-    let base = backend.memory_map().lcd_register_base;
-
-    assert_eq!(backend.read_byte(base + 0x16).unwrap(), 0x00);
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
-}
-
-#[test]
-fn programmable_timer_write_sets_reload_value_for_next_tick() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu_and_timing(
-        Box::new(IdleCore),
-        EmulationTiming {
-            cpu_clock_hz: 12_000_000,
-            lcd_refresh_hz: 70,
-        },
-    );
-
-    backend.write_byte(base + 0x15, 0x0a).unwrap();
-    backend.write_byte(base + 0x17, 0x5a).unwrap();
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
-}
-
-#[test]
-fn programmable_timer_tick_queues_auto_interrupts() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.write_byte(base + 0x15, 0x0a).unwrap();
-    backend.write_byte(base + 0x17, 0x00).unwrap();
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-    assert_eq!(backend.state.interrupts.pending_autovector_level, 5);
-    assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
-    assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
-}
-
-#[test]
-fn auto_interrupt_1_comes_from_hw_update_counter_not_programmable_timer() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.write_byte(base + 0x15, 0x0a).unwrap();
-    backend.write_byte(base + 0x17, 0x00).unwrap();
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
-    assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
-    assert_eq!(backend.state.take_autovector_interrupt(), None);
-
-    backend.write_byte(base + 0x15, 0x02).unwrap();
-    backend.state.hw_update_counter = 63;
-    let _ = backend.step_cycles(732).unwrap();
-
-    assert_eq!(backend.state.take_autovector_interrupt(), Some(1));
-}
-
-#[test]
-fn auto_interrupt_1_is_blocked_by_timer_master_disable() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.state.hw_update_counter = 63;
-    backend.write_byte(base + 0x15, 0x82).unwrap();
-    let _ = backend.step_cycles(732).unwrap();
-
-    assert_eq!(backend.state.take_autovector_interrupt(), None);
-}
-
-#[test]
-fn timer_control_port_round_trips_full_byte() {
-    let mut backend = ModelBackend::new();
-    let base = backend.memory_map().lcd_register_base;
-
-    assert_eq!(backend.read_byte(base + 0x15).unwrap(), 0x00);
-
-    backend.write_byte(base + 0x15, 0x8f).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x15).unwrap(), 0x8f);
-}
-
-#[test]
-fn timer_control_bit3_gates_timer_incrementing() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.write_byte(base + 0x15, 0x02).unwrap();
-    backend.write_byte(base + 0x17, 0x5a).unwrap();
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
-
-    backend.write_byte(base + 0x15, 0x0a).unwrap();
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
-}
-
-#[test]
-fn timer_control_bit7_blocks_timer_interrupt_delivery() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.write_byte(base + 0x15, 0x8a).unwrap();
-    backend.write_byte(base + 0x17, 0x00).unwrap();
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
-    assert_eq!(backend.state.interrupts.pending_autovector_level, 0);
-    assert_eq!(backend.state.take_autovector_interrupt(), None);
-}
-
-#[test]
-fn timer_prescaler_bits_change_increment_rate() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.write_byte(base + 0x15, 0x1a).unwrap();
-    backend.write_byte(base + 0x17, 0x5a).unwrap();
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES * 15).unwrap();
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
-
-    let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
-}
-
-#[test]
-fn ti92_uses_hw1_timer_cadence() {
-    let base = TiMemoryMap::for_model(CalculatorModel::Ti92).lcd_register_base;
-    let mut backend = ModelBackend::with_model_cpu_and_timing(
-        CalculatorModel::Ti92,
-        Box::new(IdleCore),
-        EmulationTiming {
-            cpu_clock_hz: 10_000_000,
-            lcd_refresh_hz: 70,
-        },
-    );
-
-    backend.write_byte(base + 0x15, 0x0a).unwrap();
-    backend.write_byte(base + 0x17, 0x5a).unwrap();
-
-    let _ = backend.step_cycles(426).unwrap();
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
-
-    let _ = backend.step_cycles(1).unwrap();
-    assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
-}
-
-#[test]
-fn timer_control_bit2_gates_auto_interrupt_3() {
-    let base = TiMemoryMap::DEFAULT.lcd_register_base;
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
-
-    backend.state.hw_update_counter = 16_383;
-    backend.write_byte(base + 0x15, 0x02).unwrap();
-    let _ = backend.step_cycles(732).unwrap();
-    assert_ne!(backend.state.take_autovector_interrupt(), Some(3));
-
-    backend.state.hw_update_counter = 16_383;
-    backend.write_byte(base + 0x15, 0x06).unwrap();
-    let _ = backend.step_cycles(732).unwrap();
-    assert_eq!(backend.state.take_autovector_interrupt(), Some(3));
-}
-
-#[test]
-fn timer_control_bit0_blanks_display_when_lcd_dma_is_disabled() {
-    let mut backend = ModelBackend::with_cpu_and_timing(
-        Box::new(NullM68kCore),
-        EmulationTiming {
-            cpu_clock_hz: 2,
-            lcd_refresh_hz: 1,
-        },
-    );
-    let base = backend.memory_map().lcd_register_base;
-    let vram = backend.memory_map().ram_base;
-
-    backend.write_byte(base + 0x15, 0x01).unwrap();
-    backend.write_byte(vram, 0b1000_0000).unwrap();
-    let frame = backend.step_cycles(2).unwrap();
-
-    assert!(frame.display_dirty);
-    assert_eq!(backend.display().get_pixel(0, 0), Some(LCD_PIXEL_ON));
-
-    backend.write_byte(base + 0x15, 0x00).unwrap();
-    let frame = backend.step_cycles(2).unwrap();
-
-    assert!(frame.display_dirty);
-    assert_eq!(backend.display().get_pixel(0, 0), Some(0));
-}
-
-#[test]
 fn stepping_projects_monochrome_vram_into_display_buffer() {
     let mut backend = ModelBackend::with_cpu_and_timing(
         Box::new(NullM68kCore),
@@ -925,60 +580,6 @@ fn rom_boot_smoke_test_executes_real_instruction_sequence() {
 }
 
 #[test]
-fn interrupt_register_raises_autovector_and_runs_handler() {
-    let mut backend = ModelBackend::new();
-    let map = backend.memory_map();
-    let code_base = map.rom_base + 0x100;
-    let irq1_handler = map.rom_base + 0x120;
-    let mut rom = vec![0_u8; 0x300];
-    let target = map.ram_base + 0x20;
-
-    write_be_u32(&mut rom, 0x00, map.ram_base + 0x2000);
-    write_be_u32(&mut rom, 0x04, code_base);
-
-    // MOVE.W #$2000, SR ; BRA.S -2
-    rom[0x100] = 0x46;
-    rom[0x101] = 0xfc;
-    rom[0x102] = 0x20;
-    rom[0x103] = 0x00;
-    rom[0x104] = 0x60;
-    rom[0x105] = 0xfe;
-
-    // IRQ1 handler: CLR.B target ; RTE
-    rom[0x120] = 0x42;
-    rom[0x121] = 0x39;
-    write_be_u32(&mut rom, 0x122, target);
-    rom[0x126] = 0x4e;
-    rom[0x127] = 0x73;
-
-    backend.load_rom_bytes(&rom).unwrap();
-    backend.reset().unwrap();
-    backend.write_byte(target, 0xaa).unwrap();
-    backend
-        .write_byte(0x64, ((irq1_handler >> 24) & 0xff) as u8)
-        .unwrap();
-    backend
-        .write_byte(0x65, ((irq1_handler >> 16) & 0xff) as u8)
-        .unwrap();
-    backend
-        .write_byte(0x66, ((irq1_handler >> 8) & 0xff) as u8)
-        .unwrap();
-    backend
-        .write_byte(0x67, (irq1_handler & 0xff) as u8)
-        .unwrap();
-
-    backend.write_byte(map.interrupt_register_base, 1).unwrap();
-    let frame = backend.step_cycles(128).unwrap();
-
-    assert!(frame.cycles_executed > 0);
-    assert_eq!(backend.read_byte(target).unwrap(), 0x00);
-    assert_eq!(
-        backend.read_byte(map.interrupt_register_base).unwrap(),
-        0x00
-    );
-}
-
-#[test]
 fn queued_input_updates_keyboard_matrix_on_step() {
     let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
     let base = backend.memory_map().keyboard_register_base;
@@ -1048,7 +649,7 @@ fn keyboard_column_mask_defaults_high_when_all_rows_masked() {
 
 #[test]
 fn ti89_keyboard_first_press_queues_ai2_once_until_all_keys_release() {
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
 
     backend
         .queue_input(InputMessage::press(KeyMask::F1))
@@ -1074,7 +675,7 @@ fn ti89_keyboard_first_press_queues_ai2_once_until_all_keys_release() {
 
 #[test]
 fn ti89_on_key_press_queues_ai6_once_until_release() {
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
 
     backend
         .queue_input(InputMessage::press(KeyMask::ON))
@@ -1098,7 +699,7 @@ fn ti89_on_key_press_queues_ai6_once_until_release() {
 
 #[test]
 fn ti89_keyboard_acknowledge_writes_clear_pending_ai2_and_ai6() {
-    let mut backend = ModelBackend::with_cpu(Box::new(IdleCore));
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
     let base = backend.memory_map().keyboard_register_base;
 
     backend.write_byte(base, 0x03).unwrap();
@@ -1114,119 +715,4 @@ fn ti89_keyboard_acknowledge_writes_clear_pending_ai2_and_ai6() {
     assert_eq!(backend.read_byte(base).unwrap(), 0x03);
     assert_eq!(backend.read_byte(base + 1).unwrap(), 0xdd);
     assert_eq!(backend.state.take_autovector_interrupt(), None);
-}
-
-#[test]
-fn snapshot_cache_round_trip_restores_state_from_memory() {
-    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
-    let map = backend.memory_map();
-    let ram_addr = map.ram_base + 0x55;
-    let remap_port = map.lcd_register_base + 0x04;
-
-    backend.set_timing(EmulationTiming {
-        cpu_clock_hz: 9_000_000,
-        lcd_refresh_hz: 50,
-    });
-    backend.write_byte(ram_addr, 0xab).unwrap();
-    backend.write_byte(remap_port, 0x00).unwrap();
-    backend
-        .queue_input(InputMessage::press(KeyMask::F1 | KeyMask::ON))
-        .unwrap();
-    backend.step_cycles(1).unwrap();
-    backend.write_byte(map.interrupt_register_base, 1).unwrap();
-
-    let snapshot_size = backend.write_snapshot_cache().unwrap();
-    assert!(snapshot_size > 0);
-
-    backend.write_byte(ram_addr, 0x11).unwrap();
-    backend.write_byte(map.interrupt_register_base, 0).unwrap();
-    backend.write_byte(remap_port, 0x08).unwrap();
-    backend.set_timing(EmulationTiming::default());
-
-    backend.load_snapshot_cache().unwrap();
-
-    assert_eq!(backend.read_byte(ram_addr).unwrap(), 0xab);
-    assert_eq!(backend.read_byte(0x55).unwrap(), 0xab);
-    assert_eq!(
-        backend.read_byte(map.interrupt_register_base).unwrap(),
-        0x01
-    );
-    assert_eq!(backend.timing().cpu_clock_hz, 9_000_000);
-    assert_eq!(backend.timing().lcd_refresh_hz, 50);
-}
-
-#[test]
-fn snapshot_cache_round_trip_restores_in_house_cpu_execution_position() {
-    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
-    let code_base = backend.memory_map().rom_base + 0x100;
-    let mut rom = vec![0_u8; 0x200];
-    let target_a = backend.memory_map().ram_base + 0x10;
-    let target_b = backend.memory_map().ram_base + 0x11;
-
-    write_be_u32(&mut rom, 0x00, backend.memory_map().ram_base + 0x1000);
-    write_be_u32(&mut rom, 0x04, code_base);
-
-    // MOVE.B #$AA, target_a
-    rom[0x100] = 0x13;
-    rom[0x101] = 0xfc;
-    rom[0x102] = 0x00;
-    rom[0x103] = 0xaa;
-    write_be_u32(&mut rom, 0x104, target_a);
-
-    // MOVE.B #$55, target_b
-    rom[0x108] = 0x13;
-    rom[0x109] = 0xfc;
-    rom[0x10a] = 0x00;
-    rom[0x10b] = 0x55;
-    write_be_u32(&mut rom, 0x10c, target_b);
-
-    // BRA.S -2 (stay in place after the second write)
-    rom[0x110] = 0x60;
-    rom[0x111] = 0xfe;
-
-    backend.load_rom_bytes(&rom).unwrap();
-    backend.reset().unwrap();
-
-    // in-house MOVE.B #imm,(abs.l) currently accounts for 12 cycles.
-    backend.step_cycles(12).unwrap();
-    assert_eq!(backend.read_byte(target_a).unwrap(), 0xaa);
-    assert_eq!(backend.read_byte(target_b).unwrap(), 0x00);
-
-    backend.write_snapshot_cache().unwrap();
-
-    backend.step_cycles(12).unwrap();
-    assert_eq!(backend.read_byte(target_b).unwrap(), 0x55);
-
-    backend.write_byte(target_b, 0x00).unwrap();
-    backend.load_snapshot_cache().unwrap();
-
-    assert_eq!(backend.read_byte(target_a).unwrap(), 0xaa);
-    assert_eq!(backend.read_byte(target_b).unwrap(), 0x00);
-
-    backend.step_cycles(12).unwrap();
-    assert_eq!(backend.read_byte(target_b).unwrap(), 0x55);
-}
-
-#[test]
-fn snapshot_cache_round_trip_restores_state_from_custom_path() {
-    let unique = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = env::temp_dir().join(format!("ti89-snapshot-{unique}.bin"));
-
-    let mut writer = ModelBackend::new();
-    let map = writer.memory_map();
-    let ram_addr = map.ram_base + 0x66;
-    writer.set_snapshot_cache_path(path.clone());
-    writer.write_byte(ram_addr, 0xcd).unwrap();
-    writer.write_snapshot_cache().unwrap();
-
-    let mut reader = ModelBackend::new();
-    reader.set_snapshot_cache_path(path.clone());
-    reader.load_snapshot_cache().unwrap();
-
-    assert_eq!(reader.read_byte(ram_addr).unwrap(), 0xcd);
-
-    let _ = fs::remove_file(path);
 }

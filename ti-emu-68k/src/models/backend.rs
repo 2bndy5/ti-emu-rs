@@ -4,11 +4,12 @@ use std::{
 };
 
 use super::{
-    interrupts::ModelInterruptControl, snapshots::SnapshotReader, timer::ProgrammableTimer,
+    debugger::DebuggerTransportState, interrupts::ModelInterruptControl, snapshots::SnapshotReader,
+    timer::ProgrammableTimer,
 };
 use crate::{
     BackendError, CalculatorModel, DisplayBuffer, InputMessage, KeyMask, M68k, M68kCore,
-    M68kDebugProbe, M68kDebugRegisters, RomImage, probe::DebuggerTransportState,
+    M68kDebugProbe, M68kDebugRegisters, RomImage,
 };
 
 #[cfg(feature = "debugger")]

@@ -165,8 +165,10 @@ pub trait M68kCore {
 
 /// No-op CPU implementation used for tests and scaffolding.
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub struct NullM68kCore;
 
+#[cfg(test)]
 impl M68kCore for NullM68kCore {
     fn reset(&mut self, _bus: &mut dyn M68kBus) -> Result<(), BackendError> {
         Ok(())

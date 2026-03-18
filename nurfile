@@ -40,65 +40,88 @@ export def --wrapped run-cmd [...cmd: string] {
 
 # Run unit tests (without generating a report)
 export def "nur test" [
-    --clean (-c), # Clean before testing
+    --clean (-c) = false, # Clean before testing
+    --no-features (-n) = false, # Do not include features when testing
 ] {
     # run-cmd uv sync --group test
     if $clean {
         run-cmd cargo llvm-cov clean
     }
-    let cmd = [
+    mut cmd = [
         cargo,
         llvm-cov,
         --no-report,
-        --all-features
         --color,
         always,
     ]
+    if (not $no_features) {
+        $cmd = $cmd | append "--all-features"
+    }
     run-cmd ...$cmd
 }
 
 # Generate HTML coverage report
 export def "nur test html" [
+    --clean (-c), # Clean before testing
+    --no-features (-n), # Do not include features when testing
     --open (-o), # Open the built report in your browser.
 ] {
+    nur test --clean $clean --no-features $no_features
     mut cmd = [
         cargo
         llvm-cov
-        --all-features
+    ]
+    mut args = [
         report
         --html
-        --color,
-        always,
+        --color
+        always
     ]
-    if $open {
-        $cmd = $cmd | append "--open"
+    if (not $no_features) {
+        $cmd = $cmd | append "--all-features"
     }
-    run-cmd ...$cmd
+    if $open {
+        $args = $args | append "--open"
+    }
+    run-cmd ...$cmd ...$args
 }
 
 # Generate lcov.info
 #
 # Useful for codecov uploads and VSCode extensions
 # like "Coverage Gutters".
-export def "nur test lcov" [] {
-    run-cmd ...[
+export def "nur test lcov" [
+    --clean (-c), # Clean before testing
+    --no-features (-n), # Do not include features when testing
+] {
+    nur test --clean $clean --no-features $no_features
+    mut cmd = [
         cargo
         llvm-cov
-        --all-features
-        report
-        --lcov
-        --output-path
-        lcov.info
-        --color,
-        always,
     ]
+    let args = [
+         report
+         --lcov
+         --output-path
+         lcov.info
+         --color
+         always
+     ]
+     if (not $no_features) {
+         $cmd = $cmd | append "--all-features"
+     }
+    run-cmd ...$cmd ...$args
 }
 
 # Run clippy and rustfmt
 export def "nur lint" [
     --check (-c), # Only check, do not fix
+    --no-features (-n), # Do not include features when linting
 ] {
-    mut clippy = [cargo clippy --all-features]
+    mut clippy = [cargo clippy]
+    if (not $no_features) {
+        $clippy = $clippy | append "--all-features"
+    }
     if $check {
         $clippy = $clippy | append [-- -D warnings]
     } else {

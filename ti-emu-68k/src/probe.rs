@@ -1,28 +1,16 @@
-#[cfg(feature = "debugger")]
 use crate::{BackendError, CalculatorModel};
 
 /// Current stable schema version for backend probe envelopes.
-#[cfg(feature = "debugger")]
 pub const PROBE_EVENT_SCHEMA_VERSION: u16 = 1;
 
 /// Access kind for debugger watchpoint notifications.
-#[cfg(feature = "debugger")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchpointAccessKind {
     /// Memory changed between backend execution boundaries.
     Write,
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct DebuggerTransportState {
-    pub paused: bool,
-    pub pending_single_step_budget: Option<u64>,
-    pub breakpoints: Vec<u32>,
-    pub watchpoints: Vec<u32>,
-}
-
 /// Versioned probe envelope used for transport-safe frontend consumption.
-#[cfg(feature = "debugger")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeEventEnvelope {
     /// Stable schema version for this envelope payload.
@@ -36,7 +24,6 @@ pub struct ProbeEventEnvelope {
 }
 
 /// Probe events emitted by the emulation backend.
-#[cfg(feature = "debugger")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeEvent {
     /// Emulation is about to execute one CPU budget chunk.
@@ -110,7 +97,6 @@ pub enum ProbeEvent {
 }
 
 /// Optional probe interface for debugger-like observability hooks.
-#[cfg(feature = "debugger")]
 pub trait EmulationProbe: Send {
     /// Receives one backend event.
     fn on_event(&mut self, model: CalculatorModel, event: &ProbeEvent);
@@ -124,7 +110,6 @@ pub trait EmulationProbe: Send {
     }
 }
 
-#[cfg(feature = "debugger")]
 pub(crate) fn emit_probe_log(model: CalculatorModel, event: &ProbeEvent) {
     #[cfg(feature = "logging")]
     {
@@ -135,5 +120,68 @@ pub(crate) fn emit_probe_log(model: CalculatorModel, event: &ProbeEvent) {
     {
         let _ = model;
         let _ = event;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EmulationProbe, PROBE_EVENT_SCHEMA_VERSION, ProbeEvent, ProbeEventEnvelope};
+    use crate::cpu68k::NullM68kCore;
+    use crate::{CalculatorModel, EmulationBackend, ModelBackend};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct RecordingBackendProbe {
+        events: Vec<ProbeEvent>,
+        envelopes: Vec<ProbeEventEnvelope>,
+    }
+
+    impl EmulationProbe for RecordingBackendProbe {
+        fn on_event(&mut self, _model: CalculatorModel, event: &ProbeEvent) {
+            self.events.push(event.clone());
+        }
+
+        fn on_event_envelope(&mut self, envelope: &ProbeEventEnvelope) {
+            self.envelopes.push(envelope.clone());
+            self.events.push(envelope.event.clone());
+        }
+    }
+
+    #[test]
+    fn ti89_backend_probe_envelopes_use_stable_schema_and_sequence() {
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+        let captured = Arc::new(Mutex::new(RecordingBackendProbe::default()));
+
+        struct SharedProbe {
+            shared: Arc<Mutex<RecordingBackendProbe>>,
+        }
+
+        impl EmulationProbe for SharedProbe {
+            fn on_event(&mut self, model: CalculatorModel, event: &ProbeEvent) {
+                self.shared
+                    .lock()
+                    .expect("backend probe lock")
+                    .on_event(model, event);
+            }
+
+            fn on_event_envelope(&mut self, envelope: &ProbeEventEnvelope) {
+                self.shared
+                    .lock()
+                    .expect("backend probe lock")
+                    .on_event_envelope(envelope);
+            }
+        }
+
+        backend.set_probe(Box::new(SharedProbe {
+            shared: Arc::clone(&captured),
+        }));
+
+        backend.step_cycles(1).unwrap();
+
+        let probe = captured.lock().expect("backend probe lock");
+        assert!(probe.envelopes.len() >= 2);
+        assert_eq!(probe.envelopes[0].schema_version, PROBE_EVENT_SCHEMA_VERSION);
+        assert_eq!(probe.envelopes[0].sequence, 0);
+        assert_eq!(probe.envelopes[1].sequence, 1);
     }
 }

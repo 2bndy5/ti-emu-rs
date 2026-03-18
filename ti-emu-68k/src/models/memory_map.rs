@@ -227,6 +227,27 @@ mod tests {
     use crate::CalculatorModel;
 
     #[test]
+    fn decodes_core_ti89_regions() {
+        let map = TiMemoryMap::DEFAULT;
+
+        assert_eq!(map.region_for(map.rom_base), MemoryRegion::Rom);
+        assert_eq!(map.region_for(map.ram_base), MemoryRegion::Ram);
+        assert_eq!(
+            map.region_for(map.lcd_register_base),
+            MemoryRegion::LcdRegisters
+        );
+        assert_eq!(
+            map.region_for(map.keyboard_register_base),
+            MemoryRegion::KeyboardRegisters
+        );
+        assert_eq!(
+            map.region_for(map.interrupt_register_base),
+            MemoryRegion::InterruptRegisters
+        );
+        assert_eq!(map.region_for(0x00ff_ffff), MemoryRegion::Unmapped);
+    }
+
+    #[test]
     fn ti_memory_map_for_models_and_boundaries() {
         let ti89 = TiMemoryMap::for_model(CalculatorModel::Ti89);
         assert_eq!(ti89.rom_base, 0x0020_0000);

@@ -5,6 +5,7 @@ pub mod snapshots;
 pub mod timer;
 pub use timer::EmulationTiming;
 mod backend;
+mod debugger;
 
 #[cfg(test)]
 mod tests;

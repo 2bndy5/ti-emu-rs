@@ -90,3 +90,219 @@ impl ProgrammableTimer {
 pub(super) struct ProgrammableTimerEvents {
     pub(super) auto_interrupt_5: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::cpu68k::NullM68kCore;
+    use crate::{
+        CalculatorModel, EmulationBackend, EmulationTiming, M68kBus, ModelBackend, TiMemoryMap,
+    };
+
+    use super::super::machine_state::LCD_PIXEL_ON;
+
+    const HW2_UPDATE_TICK_CYCLES: u64 = 732;
+
+    #[test]
+    fn programmable_timer_port_exposes_current_value_on_low_byte() {
+        let backend = ModelBackend::new();
+        let base = backend.memory_map().lcd_register_base;
+
+        assert_eq!(backend.read_byte(base + 0x16).unwrap(), 0x00);
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
+    }
+
+    #[test]
+    fn programmable_timer_write_sets_reload_value_for_next_tick() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu_and_timing(
+            Box::new(NullM68kCore),
+            EmulationTiming {
+                cpu_clock_hz: 12_000_000,
+                lcd_refresh_hz: 70,
+            },
+        );
+
+        backend.write_byte(base + 0x15, 0x0a).unwrap();
+        backend.write_byte(base + 0x17, 0x5a).unwrap();
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+    }
+
+    #[test]
+    fn programmable_timer_tick_queues_auto_interrupts() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.write_byte(base + 0x15, 0x0a).unwrap();
+        backend.write_byte(base + 0x17, 0x00).unwrap();
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+        assert_eq!(backend.state.interrupts.pending_autovector_level, 5);
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
+    }
+
+    #[test]
+    fn auto_interrupt_1_comes_from_hw_update_counter_not_programmable_timer() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.write_byte(base + 0x15, 0x0a).unwrap();
+        backend.write_byte(base + 0x17, 0x00).unwrap();
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
+        assert_eq!(backend.state.take_autovector_interrupt(), None);
+
+        backend.write_byte(base + 0x15, 0x02).unwrap();
+        backend.state.hw_update_counter = 63;
+        let _ = backend.step_cycles(732).unwrap();
+
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(1));
+    }
+
+    #[test]
+    fn auto_interrupt_1_is_blocked_by_timer_master_disable() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.state.hw_update_counter = 63;
+        backend.write_byte(base + 0x15, 0x82).unwrap();
+        let _ = backend.step_cycles(732).unwrap();
+
+        assert_eq!(backend.state.take_autovector_interrupt(), None);
+    }
+
+    #[test]
+    fn timer_control_port_round_trips_full_byte() {
+        let mut backend = ModelBackend::new();
+        let base = backend.memory_map().lcd_register_base;
+
+        assert_eq!(backend.read_byte(base + 0x15).unwrap(), 0x00);
+
+        backend.write_byte(base + 0x15, 0x8f).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x15).unwrap(), 0x8f);
+    }
+
+    #[test]
+    fn timer_control_bit3_gates_timer_incrementing() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.write_byte(base + 0x15, 0x02).unwrap();
+        backend.write_byte(base + 0x17, 0x5a).unwrap();
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
+
+        backend.write_byte(base + 0x15, 0x0a).unwrap();
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+    }
+
+    #[test]
+    fn timer_control_bit7_blocks_timer_interrupt_delivery() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.write_byte(base + 0x15, 0x8a).unwrap();
+        backend.write_byte(base + 0x17, 0x00).unwrap();
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
+        assert_eq!(backend.state.interrupts.pending_autovector_level, 0);
+        assert_eq!(backend.state.take_autovector_interrupt(), None);
+    }
+
+    #[test]
+    fn timer_prescaler_bits_change_increment_rate() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.write_byte(base + 0x15, 0x1a).unwrap();
+        backend.write_byte(base + 0x17, 0x5a).unwrap();
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES * 15).unwrap();
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
+
+        let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+    }
+
+    #[test]
+    fn ti92_uses_hw1_timer_cadence() {
+        let base = TiMemoryMap::for_model(CalculatorModel::Ti92).lcd_register_base;
+        let mut backend = ModelBackend::with_model_cpu_and_timing(
+            CalculatorModel::Ti92,
+            Box::new(NullM68kCore),
+            EmulationTiming {
+                cpu_clock_hz: 10_000_000,
+                lcd_refresh_hz: 70,
+            },
+        );
+
+        backend.write_byte(base + 0x15, 0x0a).unwrap();
+        backend.write_byte(base + 0x17, 0x5a).unwrap();
+
+        let _ = backend.step_cycles(426).unwrap();
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
+
+        let _ = backend.step_cycles(1).unwrap();
+        assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+    }
+
+    #[test]
+    fn timer_control_bit2_gates_auto_interrupt_3() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.state.hw_update_counter = 16_383;
+        backend.write_byte(base + 0x15, 0x02).unwrap();
+        let _ = backend.step_cycles(732).unwrap();
+        assert_ne!(backend.state.take_autovector_interrupt(), Some(3));
+
+        backend.state.hw_update_counter = 16_383;
+        backend.write_byte(base + 0x15, 0x06).unwrap();
+        let _ = backend.step_cycles(732).unwrap();
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(3));
+    }
+
+    #[test]
+    fn timer_control_bit0_blanks_display_when_lcd_dma_is_disabled() {
+        let mut backend = ModelBackend::with_cpu_and_timing(
+            Box::new(NullM68kCore),
+            EmulationTiming {
+                cpu_clock_hz: 2,
+                lcd_refresh_hz: 1,
+            },
+        );
+        let base = backend.memory_map().lcd_register_base;
+        let vram = backend.memory_map().ram_base;
+
+        backend.write_byte(base + 0x15, 0x01).unwrap();
+        backend.write_byte(vram, 0b1000_0000).unwrap();
+        let frame = backend.step_cycles(2).unwrap();
+
+        assert!(frame.display_dirty);
+        assert_eq!(backend.display().get_pixel(0, 0), Some(LCD_PIXEL_ON));
+
+        backend.write_byte(base + 0x15, 0x00).unwrap();
+        let frame = backend.step_cycles(2).unwrap();
+
+        assert!(frame.display_dirty);
+        assert_eq!(backend.display().get_pixel(0, 0), Some(0));
+    }
+}

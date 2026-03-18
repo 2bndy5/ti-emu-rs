@@ -3,18 +3,17 @@
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used)]
 
-mod cpu68k;
+pub(crate) mod cpu68k;
 mod display;
 mod error;
 mod input;
 mod models;
+#[cfg(feature = "debugger")]
 mod probe;
 mod registers;
 mod rom;
 
-pub use cpu68k::{
-    M68k, M68kBus, M68kCore, M68kDebugEvent, M68kDebugProbe, M68kDebugRegisters, NullM68kCore,
-};
+pub use cpu68k::{M68k, M68kBus, M68kCore, M68kDebugEvent, M68kDebugProbe, M68kDebugRegisters};
 pub use display::{DisplayBuffer, DisplayGeometry, DisplayUpdate};
 pub use error::BackendError;
 pub use input::{InputMessage, KeyMask, KeyboardScan};

@@ -64,22 +64,22 @@ Common exports include:
 - BackendError, EmulationBackend, and FrameExecution.
 - DisplayBuffer and related display structs.
 - InputMessage, KeyMask, and KeyboardScan.
-- Ti89Backend.
+- ModelBackend.
 - RomImage helper type.
 
 ROM-loading convenience options:
 
 - RomImage::new(bytes)
 - RomImage::from_path(path)
-- Ti89Backend::load_rom_image(image)
-- Ti89Backend::load_rom_bytes(bytes)
-- Ti89Backend::load_rom_from_path(path)
+- ModelBackend::load_rom_image(image)
+- ModelBackend::load_rom_bytes(bytes)
+- ModelBackend::load_rom_from_path(path)
 
 ## Quick start
 
 ```rust,no_run
 use ti_emu_68k::{
-    EmulationBackend, InputMessage, KeyMask, Ti89Backend,
+    EmulationBackend, InputMessage, KeyMask, ModelBackend,
 };
 
 fn drive_one_tick(backend: &mut dyn EmulationBackend) {
@@ -89,7 +89,7 @@ fn drive_one_tick(backend: &mut dyn EmulationBackend) {
     let _frame = backend.step_cycles(1000).expect("step succeeds");
 }
 
-let mut backend = Ti89Backend::new();
+let mut backend = ModelBackend::new();
 
 backend
     .load_rom_from_path("roms/ti89.rom")

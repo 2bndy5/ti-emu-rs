@@ -8,6 +8,7 @@ const TIEMU_FAKE_ROM_SIZE: usize = 2 * 1024 * 1024;
 const TIFL_MAGIC: &[u8; 8] = b"**TIFL**";
 const TIFL_SIZE_FIELD_OFFSET: usize = 0x4a;
 const TIEMU_UPGRADE_LOAD_OFFSET: usize = 0x12000;
+const TIFL_COMMON_RESET_VECTOR_OFFSET: usize = 0x1f0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// ROM image container validated against supported TI-family ROM capacities.
@@ -132,13 +133,49 @@ fn shape_tiemu_fake_rom_from_upgrade(payload: &[u8]) -> Result<Vec<u8>, BackendE
 
     rom[TIEMU_UPGRADE_LOAD_OFFSET..end_offset].copy_from_slice(payload);
 
-    // Standalone backend compatibility: mirror reset SSP/PC from the
-    // upgrade payload to address 0 so reset can start execution.
-    if payload.len() >= 8 {
-        rom[0..8].copy_from_slice(&payload[0..8]);
+    // Standalone backend compatibility: mirror reset SSP/PC to address 0
+    // so reset can start execution even when vectors live at a known offset.
+    if let Some(vector_offset) = find_reset_vector_offset(payload) {
+        rom[0..8].copy_from_slice(&payload[vector_offset..vector_offset + 8]);
     }
 
     Ok(rom)
+}
+
+fn find_reset_vector_offset(payload: &[u8]) -> Option<usize> {
+    let common_offset = TIFL_COMMON_RESET_VECTOR_OFFSET;
+    if payload.len() >= common_offset + 8 && plausible_reset_vectors(&payload[common_offset..]) {
+        return Some(common_offset);
+    }
+
+    if payload.len() >= 8 && plausible_reset_vectors(payload) {
+        return Some(0);
+    }
+
+    if payload.len() < 8 {
+        return None;
+    }
+
+    for offset in (0..=payload.len() - 8).step_by(2) {
+        if plausible_reset_vectors(&payload[offset..]) {
+            return Some(offset);
+        }
+    }
+
+    None
+}
+
+fn plausible_reset_vectors(bytes: &[u8]) -> bool {
+    let ssp = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let pc = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let ssp_24 = ssp & 0x00ff_ffff;
+    let pc_24 = pc & 0x00ff_ffff;
+
+    if ssp_24 == 0 || pc_24 == 0 || (ssp_24 & 1) != 0 || (pc_24 & 1) != 0 {
+        return false;
+    }
+
+    true
 }
 
 struct TiflRecord {
@@ -284,6 +321,42 @@ mod tests {
         assert_eq!(
             &image.bytes()[TIEMU_UPGRADE_LOAD_OFFSET..TIEMU_UPGRADE_LOAD_OFFSET + payload.len()],
             payload.as_slice()
+        );
+    }
+
+    #[test]
+    fn rom_image_from_path_prefers_common_tifl_vector_offset() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut payload = vec![0x11; 0x400];
+        payload[0..8].copy_from_slice(&[0x80, 0x0f, 0x00, 0x15, 0x5c, 0x3e, 0x80, 0x11]);
+        payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
+            .copy_from_slice(&[0x00, 0x40, 0x00, 0x70, 0x00, 0x10, 0x13, 0xFC]);
+
+        let container = make_tifl_record("basecode", &payload);
+        tmp.write_all(&container).unwrap();
+
+        let image = RomImage::from_path(tmp.path()).unwrap();
+        assert_eq!(
+            &image.bytes()[0..8],
+            &payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
+        );
+    }
+
+    #[test]
+    fn rom_image_from_path_accepts_common_vectors_with_high_address_byte() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut payload = vec![0x22; 0x400];
+        payload[0..8].copy_from_slice(&[0x80, 0x0f, 0x00, 0x15, 0x5c, 0x3e, 0x80, 0x11]);
+        payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
+            .copy_from_slice(&[0x00, 0x70, 0x00, 0x00, 0x3d, 0x7c, 0x00, 0x40]);
+
+        let container = make_tifl_record("basecode", &payload);
+        tmp.write_all(&container).unwrap();
+
+        let image = RomImage::from_path(tmp.path()).unwrap();
+        assert_eq!(
+            &image.bytes()[0..8],
+            &payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
         );
     }
 

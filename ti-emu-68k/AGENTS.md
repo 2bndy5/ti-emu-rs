@@ -3,7 +3,7 @@
 
 ## Constraints and guidelines
 
-- Our primary source of truth is the [TiEmu project][ti-emu-git-mirror] (written in C/C++).
+- Our primary source of truth is the [TiEmu project (kept here as a git submodule)](/C-ref) (written in C).
 - run tests with `cargo test` to validate existing functionality.
 - new functionality should be verified using new or existing tests (wherever applicable).
 - code coverage can be measured with `cargo llvm-cov --json`. The JSON results are printed to stdout. This requires [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) installed.
@@ -12,8 +12,6 @@
 - add documentation comments for all publicly exposed API (structs, enums, functions, traits).
 - use `cargo doc` to generate documentation for the project.
 - adhere to the DRY (Don't Repeat Yourself) convention. If similar code is needed, then it should be abstracted into reusable parts.
-
-[ti-emu-git-mirror]: https://github.com/debrouxl/tiemu
 
 ## Active tasks
 

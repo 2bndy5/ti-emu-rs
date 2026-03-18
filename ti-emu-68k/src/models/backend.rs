@@ -357,6 +357,18 @@ impl ModelBackend {
             let chunk = remaining.min(i32::MAX as u64) as u32;
             self.state
                 .schedule_model_interrupts(chunk, self.timing.cpu_clock_hz);
+
+            if self.state.cpu_halted {
+                if self.state.should_wake_halted_cpu() {
+                    self.state.clear_cpu_halted();
+                } else {
+                    let consumed_u64 = u64::from(chunk).min(remaining);
+                    executed = executed.saturating_add(consumed_u64);
+                    remaining -= consumed_u64;
+                    continue;
+                }
+            }
+
             let consumed = self.cpu.execute_cycles(&mut self.state, chunk)?;
             if consumed == 0 {
                 return Err(BackendError::CpuExecutionStalled);
@@ -553,11 +565,17 @@ impl ModelBackend {
         bytes.extend_from_slice(&self.state.active_keys.bits().to_be_bytes());
         bytes.push(u8::from(self.state.display_dirty));
         bytes.push(u8::from(self.state.ti89_boot_window_remapped_to_rom));
+        bytes.push(u8::from(self.state.cpu_halted));
         bytes.push(self.state.model_interrupt_control.control);
         bytes.push(u8::from(
             self.state.model_interrupt_control.pending_periodic,
         ));
         bytes.extend_from_slice(&self.state.model_interrupt_cycle_accumulator.to_be_bytes());
+
+        // Hardware update counters and timer prescaler (new fields for TIEmu compatibility)
+        bytes.extend_from_slice(&self.state.hw_update_counter.to_be_bytes());
+        bytes.extend_from_slice(&self.state.hw_update_cycle_accumulator.to_be_bytes());
+        bytes.push(self.state.timer_prescaler_bits);
 
         bytes.extend_from_slice(&(self.state.rom.len() as u32).to_be_bytes());
         bytes.extend_from_slice(&self.state.rom);
@@ -621,6 +639,7 @@ impl ModelBackend {
         self.state.active_keys = KeyMask::from_bits_retain(reader.read_u128()?);
         self.state.display_dirty = reader.read_u8()? != 0;
         self.state.ti89_boot_window_remapped_to_rom = reader.read_u8()? != 0;
+        self.state.cpu_halted = reader.read_u8()? != 0;
         self.state.model_interrupt_control.control =
             reader.read_u8()? & ModelInterruptControl::PERIODIC_ENABLE_MASK;
         self.state.model_interrupt_control.pending_periodic = reader.read_u8()? != 0;
@@ -630,6 +649,11 @@ impl ModelBackend {
             self.state.model_interrupt_control.pending_periodic = false;
             self.state.model_interrupt_cycle_accumulator = 0;
         }
+
+        // Hardware update counters and timer prescaler (new fields for TIEmu compatibility)
+        self.state.hw_update_counter = reader.read_u32()?;
+        self.state.hw_update_cycle_accumulator = reader.read_u64()?;
+        self.state.timer_prescaler_bits = reader.read_u8()? & 0x03;
 
         let rom_len = reader.read_u32()? as usize;
         if rom_len != self.state.rom.len() {
@@ -695,16 +719,24 @@ impl EmulationBackend for ModelBackend {
         self.state.interrupts = InterruptRegisters::new();
         self.state.active_keys = KeyMask::empty();
         self.state.display_dirty = false;
-        self.state.ti89_boot_window_remapped_to_rom =
+        let reset_vector_overlay_enabled =
             matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti);
+        self.state.ti89_boot_window_remapped_to_rom = reset_vector_overlay_enabled;
         self.state.model_interrupt_cycle_accumulator = 0;
         self.state.model_interrupt_control = ModelInterruptControl::new(
             ModelInterruptRegisterProfile::for_model(self.model).is_some(),
         );
+        self.state.cpu_halted = false;
+        self.state.hw_update_counter = 0;
+        self.state.hw_update_cycle_accumulator = 0;
+        self.state.timer_prescaler_bits = 1;
         self.cycle_accumulator = 0;
         self.debugger.paused = false;
         self.debugger.pending_single_step_budget = None;
         self.cpu.reset(&mut self.state)?;
+        if reset_vector_overlay_enabled {
+            self.state.ti89_boot_window_remapped_to_rom = false;
+        }
         Ok(())
     }
 

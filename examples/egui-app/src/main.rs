@@ -34,7 +34,9 @@ fn run_single_step(app: &mut App, budget: u64) {
             debugger::refresh_register_snapshot(app);
         }
         Err(error) => {
-            app.last_error = Some(format!("Step failed: {error}"));
+            let err_str = error.to_string();
+            log::error!("Step failed: {err_str}");
+            app.last_error = Some(format!("Step failed: {err_str}"));
         }
     }
 }
@@ -180,7 +182,9 @@ impl eframe::App for App {
                         self.last_frame_cycles = frame.cycles_executed;
                     }
                     Err(error) => {
-                        self.last_error = Some(format!("Step failed: {error}"));
+                        let err_str = error.to_string();
+                        self.last_error = Some(format!("Step failed: {err_str}"));
+                        log::error!("Step failed: {err_str}");
                         self.backend.debugger_pause();
                     }
                 }

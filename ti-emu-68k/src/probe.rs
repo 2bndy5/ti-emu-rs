@@ -1,6 +1,8 @@
+#[cfg(feature = "debugger")]
 use crate::{BackendError, CalculatorModel};
 
 /// Current stable schema version for backend probe envelopes.
+#[cfg(feature = "debugger")]
 pub const PROBE_EVENT_SCHEMA_VERSION: u16 = 1;
 
 /// Access kind for debugger watchpoint notifications.

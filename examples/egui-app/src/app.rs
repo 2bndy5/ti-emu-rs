@@ -23,9 +23,13 @@ impl Default for App {
         let mut last_error = None;
 
         if let Err(error) = backend.load_rom_from_path("examples/TI89Titanium_OS.89u") {
-            last_error = Some(format!("ROM load failed: {error:?}"));
+            let err_str = error.to_string();
+            last_error = Some(format!("ROM load failed: {err_str}"));
+            log::error!("ROM load failed: {err_str}");
         } else if let Err(error) = backend.reset() {
-            last_error = Some(format!("Reset failed: {error:?}"));
+            let err_str = error.to_string();
+            last_error = Some(format!("Reset failed: {err_str}"));
+            log::error!("Reset failed: {err_str}");
         }
 
         Self {

@@ -143,6 +143,10 @@ fn shape_tiemu_fake_rom_from_upgrade(payload: &[u8]) -> Result<Vec<u8>, BackendE
 }
 
 fn find_reset_vector_offset(payload: &[u8]) -> Option<usize> {
+    if let Some(offset) = find_tiemu_flash_marker_vector_offset(payload) {
+        return Some(offset);
+    }
+
     let common_offset = TIFL_COMMON_RESET_VECTOR_OFFSET;
     if payload.len() >= common_offset + 8 && plausible_reset_vectors(&payload[common_offset..]) {
         return Some(common_offset);
@@ -159,6 +163,28 @@ fn find_reset_vector_offset(payload: &[u8]) -> Option<usize> {
     for offset in (0..=payload.len() - 8).step_by(2) {
         if plausible_reset_vectors(&payload[offset..]) {
             return Some(offset);
+        }
+    }
+
+    None
+}
+
+fn find_tiemu_flash_marker_vector_offset(payload: &[u8]) -> Option<usize> {
+    if payload.len() < 10 + 8 {
+        return None;
+    }
+
+    // TiEmu flash.c looks for field 0x807f, skips four length bytes,
+    // then expects four 0xCC bytes and reads SSP/PC at +10.
+    for offset in 0..=payload.len().saturating_sub(10 + 8) {
+        if payload[offset] == 0x80
+            && payload[offset + 1] == 0x7f
+            && payload[offset + 6] == 0xcc
+            && payload[offset + 7] == 0xcc
+            && payload[offset + 8] == 0xcc
+            && payload[offset + 9] == 0xcc
+        {
+            return Some(offset + 10);
         }
     }
 
@@ -340,6 +366,31 @@ mod tests {
             &image.bytes()[0..8],
             &payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
         );
+    }
+
+    #[test]
+    fn rom_image_from_path_prefers_tiemu_flash_marker_vectors_over_common_offset() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut payload = vec![0x11; 0x400];
+
+        // Valid but lower-priority common offset vectors.
+        payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
+            .copy_from_slice(&[0x00, 0x40, 0x00, 0x70, 0x00, 0x10, 0x13, 0xfc]);
+
+        // TiEmu marker and preferred vectors at offset 0x30 (+10 after marker).
+        payload[0x30] = 0x80;
+        payload[0x31] = 0x7f;
+        payload[0x36] = 0xcc;
+        payload[0x37] = 0xcc;
+        payload[0x38] = 0xcc;
+        payload[0x39] = 0xcc;
+        payload[0x3a..0x42].copy_from_slice(&[0x00, 0x60, 0x00, 0x20, 0x00, 0x20, 0x00, 0x40]);
+
+        let container = make_tifl_record("basecode", &payload);
+        tmp.write_all(&container).unwrap();
+
+        let image = RomImage::from_path(tmp.path()).unwrap();
+        assert_eq!(&image.bytes()[0..8], &payload[0x3a..0x42]);
     }
 
     #[test]

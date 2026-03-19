@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::BackendError;
 
 pub(super) const SNAPSHOT_MAGIC: [u8; 4] = *b"T89S";
-pub(super) const SNAPSHOT_VERSION: u16 = 1;
+pub(super) const SNAPSHOT_VERSION: u16 = 2;
 
 #[derive(Debug, Default, Clone)]
 pub struct SnapshotCache {
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn snapshot_format_constants_are_stable() {
         assert_eq!(SNAPSHOT_MAGIC, *b"T89S");
-        assert_eq!(SNAPSHOT_VERSION, 1);
+        assert_eq!(SNAPSHOT_VERSION, 2);
     }
 
     #[test]

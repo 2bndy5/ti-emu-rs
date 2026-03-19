@@ -384,244 +384,204 @@ const TI89_LAYOUT: [MatrixKey; 49] = [
     },
 ];
 
-const TI92_V200_LAYOUT: [MatrixKey; 80] = [
+const TI92_V200_LAYOUT: [MatrixKey; 69] = [
     MatrixKey {
-        key: KeyMask::F1,
+        key: KeyMask::DOWN,
         row: 0,
         col: 0,
     },
     MatrixKey {
-        key: KeyMask::F2,
+        key: KeyMask::RIGHT,
         row: 0,
         col: 1,
     },
     MatrixKey {
-        key: KeyMask::F3,
+        key: KeyMask::UP,
         row: 0,
         col: 2,
     },
     MatrixKey {
-        key: KeyMask::F4,
+        key: KeyMask::LEFT,
         row: 0,
         col: 3,
-    },
-    MatrixKey {
-        key: KeyMask::F5,
-        row: 0,
-        col: 4,
-    },
-    MatrixKey {
-        key: KeyMask::APPS,
-        row: 0,
-        col: 5,
-    },
-    MatrixKey {
-        key: KeyMask::MODE,
-        row: 0,
-        col: 6,
     },
     MatrixKey {
         key: KeyMask::HOME,
         row: 0,
-        col: 7,
-    },
-    MatrixKey {
-        key: KeyMask::Y_EQU,
-        row: 1,
-        col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::WINDOW,
-        row: 1,
-        col: 1,
-    },
-    MatrixKey {
-        key: KeyMask::ZOOM,
-        row: 1,
-        col: 2,
-    },
-    MatrixKey {
-        key: KeyMask::TRACE,
-        row: 1,
-        col: 3,
-    },
-    MatrixKey {
-        key: KeyMask::GRAPH,
-        row: 1,
         col: 4,
-    },
-    MatrixKey {
-        key: KeyMask::TABLE,
-        row: 1,
-        col: 5,
-    },
-    MatrixKey {
-        key: KeyMask::CATALOG,
-        row: 1,
-        col: 6,
-    },
-    MatrixKey {
-        key: KeyMask::MATH,
-        row: 1,
-        col: 7,
     },
     MatrixKey {
         key: KeyMask::SHIFT,
+        row: 0,
+        col: 5,
+    },
+    MatrixKey {
+        key: KeyMask::DIAMOND,
+        row: 0,
+        col: 6,
+    },
+    MatrixKey {
+        key: KeyMask::SECOND,
+        row: 0,
+        col: 7,
+    },
+    MatrixKey {
+        key: KeyMask::D3,
+        row: 1,
+        col: 0,
+    },
+    MatrixKey {
+        key: KeyMask::D2,
+        row: 1,
+        col: 1,
+    },
+    MatrixKey {
+        key: KeyMask::D1,
+        row: 1,
+        col: 2,
+    },
+    MatrixKey {
+        key: KeyMask::W,
+        row: 1,
+        col: 4,
+    },
+    MatrixKey {
+        key: KeyMask::S,
+        row: 1,
+        col: 5,
+    },
+    MatrixKey {
+        key: KeyMask::Z,
+        row: 1,
+        col: 6,
+    },
+    MatrixKey {
+        key: KeyMask::D6,
         row: 2,
         col: 0,
     },
     MatrixKey {
-        key: KeyMask::DIAMOND,
+        key: KeyMask::D5,
         row: 2,
         col: 1,
     },
     MatrixKey {
-        key: KeyMask::ALPHA,
+        key: KeyMask::D4,
         row: 2,
         col: 2,
     },
     MatrixKey {
-        key: KeyMask::UP,
+        key: KeyMask::F3,
         row: 2,
         col: 3,
     },
     MatrixKey {
-        key: KeyMask::LEFT,
+        key: KeyMask::E,
         row: 2,
         col: 4,
     },
     MatrixKey {
-        key: KeyMask::RIGHT,
+        key: KeyMask::D,
         row: 2,
         col: 5,
     },
     MatrixKey {
-        key: KeyMask::DOWN,
+        key: KeyMask::X,
         row: 2,
         col: 6,
     },
     MatrixKey {
-        key: KeyMask::ENTER,
-        row: 2,
-        col: 7,
-    },
-    MatrixKey {
-        key: KeyMask::Q,
+        key: KeyMask::D9,
         row: 3,
         col: 0,
     },
     MatrixKey {
-        key: KeyMask::W,
+        key: KeyMask::D8,
         row: 3,
         col: 1,
     },
     MatrixKey {
-        key: KeyMask::E,
+        key: KeyMask::D7,
         row: 3,
         col: 2,
     },
     MatrixKey {
         key: KeyMask::R,
         row: 3,
+        col: 4,
+    },
+    MatrixKey {
+        key: KeyMask::F,
+        row: 3,
+        col: 5,
+    },
+    MatrixKey {
+        key: KeyMask::C,
+        row: 3,
+        col: 6,
+    },
+    MatrixKey {
+        key: KeyMask::STO,
+        row: 3,
+        col: 7,
+    },
+    MatrixKey {
+        key: KeyMask::COMMA,
+        row: 4,
+        col: 0,
+    },
+    MatrixKey {
+        key: KeyMask::RPAREN,
+        row: 4,
+        col: 1,
+    },
+    MatrixKey {
+        key: KeyMask::LPAREN,
+        row: 4,
+        col: 2,
+    },
+    MatrixKey {
+        key: KeyMask::F2,
+        row: 4,
         col: 3,
     },
     MatrixKey {
         key: KeyMask::T,
-        row: 3,
+        row: 4,
         col: 4,
-    },
-    MatrixKey {
-        key: KeyMask::Y,
-        row: 3,
-        col: 5,
-    },
-    MatrixKey {
-        key: KeyMask::U,
-        row: 3,
-        col: 6,
-    },
-    MatrixKey {
-        key: KeyMask::I,
-        row: 3,
-        col: 7,
-    },
-    MatrixKey {
-        key: KeyMask::A,
-        row: 4,
-        col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::S,
-        row: 4,
-        col: 1,
-    },
-    MatrixKey {
-        key: KeyMask::D,
-        row: 4,
-        col: 2,
-    },
-    MatrixKey {
-        key: KeyMask::F,
-        row: 4,
-        col: 3,
     },
     MatrixKey {
         key: KeyMask::G,
         row: 4,
-        col: 4,
-    },
-    MatrixKey {
-        key: KeyMask::H,
-        row: 4,
         col: 5,
     },
     MatrixKey {
-        key: KeyMask::J,
+        key: KeyMask::V,
         row: 4,
         col: 6,
     },
     MatrixKey {
-        key: KeyMask::K,
+        key: KeyMask::SPACE,
         row: 4,
         col: 7,
     },
     MatrixKey {
-        key: KeyMask::Z,
-        row: 5,
-        col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::X,
-        row: 5,
-        col: 1,
-    },
-    MatrixKey {
-        key: KeyMask::C,
-        row: 5,
-        col: 2,
-    },
-    MatrixKey {
-        key: KeyMask::V,
-        row: 5,
-        col: 3,
-    },
-    MatrixKey {
-        key: KeyMask::B,
+        key: KeyMask::Y,
         row: 5,
         col: 4,
     },
     MatrixKey {
-        key: KeyMask::N,
+        key: KeyMask::H,
         row: 5,
         col: 5,
     },
     MatrixKey {
-        key: KeyMask::M,
+        key: KeyMask::B,
         row: 5,
         col: 6,
     },
     MatrixKey {
-        key: KeyMask::O,
+        key: KeyMask::DIV,
         row: 5,
         col: 7,
     },
@@ -631,92 +591,82 @@ const TI92_V200_LAYOUT: [MatrixKey; 80] = [
         col: 0,
     },
     MatrixKey {
-        key: KeyMask::L,
+        key: KeyMask::ENTER,
         row: 6,
         col: 1,
     },
     MatrixKey {
-        key: KeyMask::SPACE,
-        row: 6,
-        col: 2,
-    },
-    MatrixKey {
-        key: KeyMask::COMMA,
+        key: KeyMask::F1,
         row: 6,
         col: 3,
     },
     MatrixKey {
-        key: KeyMask::DOT,
+        key: KeyMask::U,
         row: 6,
         col: 4,
     },
     MatrixKey {
-        key: KeyMask::LPAREN,
+        key: KeyMask::J,
         row: 6,
         col: 5,
     },
     MatrixKey {
-        key: KeyMask::RPAREN,
+        key: KeyMask::N,
         row: 6,
         col: 6,
     },
     MatrixKey {
-        key: KeyMask::ESC,
+        key: KeyMask::POWER,
         row: 6,
         col: 7,
-    },
-    MatrixKey {
-        key: KeyMask::D7,
-        row: 7,
-        col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::D8,
-        row: 7,
-        col: 1,
-    },
-    MatrixKey {
-        key: KeyMask::D9,
-        row: 7,
-        col: 2,
-    },
-    MatrixKey {
-        key: KeyMask::DIV,
-        row: 7,
-        col: 3,
     },
     MatrixKey {
         key: KeyMask::MUL,
         row: 7,
+        col: 0,
+    },
+    MatrixKey {
+        key: KeyMask::APPS,
+        row: 7,
+        col: 1,
+    },
+    MatrixKey {
+        key: KeyMask::CLEAR,
+        row: 7,
+        col: 2,
+    },
+    MatrixKey {
+        key: KeyMask::F5,
+        row: 7,
+        col: 3,
+    },
+    MatrixKey {
+        key: KeyMask::I,
+        row: 7,
         col: 4,
     },
     MatrixKey {
-        key: KeyMask::POWER,
+        key: KeyMask::K,
         row: 7,
         col: 5,
     },
     MatrixKey {
-        key: KeyMask::EE,
+        key: KeyMask::M,
         row: 7,
         col: 6,
     },
     MatrixKey {
-        key: KeyMask::NEGATE,
+        key: KeyMask::EQUALS,
         row: 7,
         col: 7,
     },
     MatrixKey {
-        key: KeyMask::D4,
-        row: 8,
-        col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::D5,
+        key: KeyMask::ESC,
         row: 8,
         col: 1,
     },
     MatrixKey {
-        key: KeyMask::D6,
+        key: KeyMask::MODE,
         row: 8,
         col: 2,
     },
@@ -726,62 +676,57 @@ const TI92_V200_LAYOUT: [MatrixKey; 80] = [
         col: 3,
     },
     MatrixKey {
-        key: KeyMask::SUB,
+        key: KeyMask::O,
         row: 8,
         col: 4,
     },
     MatrixKey {
-        key: KeyMask::EQUALS,
+        key: KeyMask::L,
         row: 8,
-        col: 5,
-    },
-    MatrixKey {
-        key: KeyMask::VAR,
-        row: 8,
-        col: 6,
-    },
-    MatrixKey {
-        key: KeyMask::STO,
-        row: 8,
-        col: 7,
-    },
-    MatrixKey {
-        key: KeyMask::D1,
-        row: 9,
-        col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::D2,
-        row: 9,
-        col: 1,
-    },
-    MatrixKey {
-        key: KeyMask::D3,
-        row: 9,
-        col: 2,
-    },
-    MatrixKey {
-        key: KeyMask::D0,
-        row: 9,
-        col: 3,
-    },
-    MatrixKey {
-        key: KeyMask::ON,
-        row: 9,
-        col: 4,
-    },
-    MatrixKey {
-        key: KeyMask::CLEAR,
-        row: 9,
         col: 5,
     },
     MatrixKey {
         key: KeyMask::BACKSPACE,
+        row: 8,
+        col: 7,
+    },
+    MatrixKey {
+        key: KeyMask::NEGATE,
+        row: 9,
+        col: 0,
+    },
+    MatrixKey {
+        key: KeyMask::DOT,
+        row: 9,
+        col: 1,
+    },
+    MatrixKey {
+        key: KeyMask::D0,
+        row: 9,
+        col: 2,
+    },
+    MatrixKey {
+        key: KeyMask::F4,
+        row: 9,
+        col: 3,
+    },
+    MatrixKey {
+        key: KeyMask::Q,
+        row: 9,
+        col: 4,
+    },
+    MatrixKey {
+        key: KeyMask::A,
+        row: 9,
+        col: 5,
+    },
+    MatrixKey {
+        key: KeyMask::ENTER,
         row: 9,
         col: 6,
     },
     MatrixKey {
-        key: KeyMask::ENTER,
+        key: KeyMask::SUB,
         row: 9,
         col: 7,
     },
@@ -790,7 +735,9 @@ const TI92_V200_LAYOUT: [MatrixKey; 80] = [
 fn layout_for_model(model: CalculatorModel) -> &'static [MatrixKey] {
     match model {
         CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => &TI89_LAYOUT,
-        CalculatorModel::Ti92 | CalculatorModel::TiV200 => &TI92_V200_LAYOUT,
+        CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
+            &TI92_V200_LAYOUT
+        }
     }
 }
 
@@ -912,9 +859,43 @@ mod tests {
         let keys = KeyMask::Q | KeyMask::A | KeyMask::Z;
         let scan = keys.to_keyboard_scan(CalculatorModel::Ti92);
 
-        assert_eq!(scan.row(3), Some(0b1000_0000));
-        assert_eq!(scan.row(4), Some(0b1000_0000));
-        assert_eq!(scan.row(5), Some(0b1000_0000));
+        assert_eq!(scan.row(1), Some(0b0000_0010));
+        assert_eq!(scan.row(9), Some(0b0000_1100));
+    }
+
+    #[test]
+    fn keyboard_scan_matches_ti92_reference_row0_cluster() {
+        let keys = KeyMask::DOWN
+            | KeyMask::RIGHT
+            | KeyMask::UP
+            | KeyMask::LEFT
+            | KeyMask::HOME
+            | KeyMask::SHIFT
+            | KeyMask::DIAMOND
+            | KeyMask::SECOND;
+        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92);
+
+        assert_eq!(scan.row(0), Some(0xff));
+    }
+
+    #[test]
+    fn keyboard_scan_excludes_on_key_from_matrix_for_ti92_family() {
+        let scan_ti92 = KeyMask::ON.to_keyboard_scan(CalculatorModel::Ti92);
+        let scan_ti92_plus = KeyMask::ON.to_keyboard_scan(CalculatorModel::Ti92Plus);
+        let scan_v200 = KeyMask::ON.to_keyboard_scan(CalculatorModel::TiV200);
+
+        assert_eq!(scan_ti92.rows(), [0; 10]);
+        assert_eq!(scan_ti92_plus.rows(), [0; 10]);
+        assert_eq!(scan_v200.rows(), [0; 10]);
+    }
+
+    #[test]
+    fn ti92_plus_uses_same_keyboard_layout_as_ti92() {
+        let keys = KeyMask::Q | KeyMask::W | KeyMask::E | KeyMask::R | KeyMask::T;
+        let ti92 = keys.to_keyboard_scan(CalculatorModel::Ti92);
+        let ti92_plus = keys.to_keyboard_scan(CalculatorModel::Ti92Plus);
+
+        assert_eq!(ti92.rows(), ti92_plus.rows());
     }
 
     #[test]

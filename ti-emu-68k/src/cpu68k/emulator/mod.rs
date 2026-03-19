@@ -12,8 +12,10 @@ const CLR_BYTE_ABS_LONG_CYCLES: u32 = 12;
 const JSR_ABS_LONG_CYCLES: u32 = 16;
 const RTS_CYCLES: u32 = 16;
 const RTE_CYCLES: u32 = 20;
+const STOP_CYCLES: u32 = 4;
 const TRAP_ENTRY_CYCLES: u32 = 34;
 const ILLEGAL_ENTRY_CYCLES: u32 = 34;
+const ADDRESS_ERROR_ENTRY_CYCLES: u32 = 34;
 const PRIVILEGE_VIOLATION_ENTRY_CYCLES: u32 = 34;
 const INTERRUPT_ENTRY_CYCLES: u32 = 44;
 
@@ -124,6 +126,7 @@ enum DecodedInstruction {
         destination: EffectiveAddress,
     },
     MoveWordImmediateToSr(u16),
+    Stop(u16),
     ClrByteEa(EffectiveAddress),
     JsrAbsLong(u32),
     Rts,
@@ -189,6 +192,7 @@ impl M68k {
             0x46fc => Ok(DecodedInstruction::MoveWordImmediateToSr(
                 self.fetch_extension_word(bus)?,
             )),
+            0x4e72 => Ok(DecodedInstruction::Stop(self.fetch_extension_word(bus)?)),
             0x4239 => Ok(DecodedInstruction::ClrByteEa(
                 EffectiveAddress::AbsoluteLong(self.fetch_extension_long(bus)?),
             )),
@@ -287,6 +291,19 @@ impl M68k {
                 self.restore_status_register(value);
                 Ok(MOVE_IMMEDIATE_WORD_TO_SR_CYCLES)
             }
+            DecodedInstruction::Stop(sr_value) => {
+                if !self.state.sr.supervisor {
+                    self.enter_exception(bus, 8, None)?;
+                    self.emit_debug_event(M68kDebugEvent::ExceptionEntered {
+                        vector: 8,
+                        pc: start_pc,
+                    });
+                    return Ok(PRIVILEGE_VIOLATION_ENTRY_CYCLES);
+                }
+
+                self.restore_status_register(sr_value);
+                Ok(STOP_CYCLES)
+            }
             DecodedInstruction::ClrByteEa(destination) => {
                 let _ = self.read_operand(bus, destination, OperandSize::Byte)?;
                 self.write_operand(bus, destination, OperandSize::Byte, 0)?;
@@ -307,6 +324,15 @@ impl M68k {
                 Ok(RTS_CYCLES)
             }
             DecodedInstruction::Rte => {
+                if !self.state.sr.supervisor {
+                    self.enter_exception(bus, 8, None)?;
+                    self.emit_debug_event(M68kDebugEvent::ExceptionEntered {
+                        vector: 8,
+                        pc: start_pc,
+                    });
+                    return Ok(PRIVILEGE_VIOLATION_ENTRY_CYCLES);
+                }
+
                 let restored_sr = self.pop16(bus)?;
                 let restored_pc = self.pop32(bus)?;
                 self.restore_status_register(restored_sr);
@@ -719,19 +745,50 @@ impl M68kCore for M68k {
             }
 
             let start_pc = self.state.registers.pc;
-            let opcode = self.fetch_opcode(bus)?;
-            self.emit_debug_event(M68kDebugEvent::InstructionStart {
-                pc: start_pc,
-                opcode,
-            });
-            let instruction = self.decode(bus, opcode)?;
-            let instruction_cycles = self.execute_instruction(bus, instruction, start_pc)?;
-            self.emit_debug_event(M68kDebugEvent::InstructionEnd {
-                start_pc,
-                end_pc: self.state.registers.pc,
-                opcode,
-                cycles: instruction_cycles,
-            });
+
+            // Wrap the entire fetch-decode-execute cycle to catch address errors
+            let instruction_cycles = match (|| {
+                let opcode = self.fetch_opcode(bus)?;
+                self.emit_debug_event(M68kDebugEvent::InstructionStart {
+                    pc: start_pc,
+                    opcode,
+                });
+                let instruction = self.decode(bus, opcode)?;
+
+                // Try to execute instruction; catch address errors and convert to vector 3.
+                match self.execute_instruction(bus, instruction, start_pc) {
+                    Ok(cycles) => {
+                        self.emit_debug_event(M68kDebugEvent::InstructionEnd {
+                            start_pc,
+                            end_pc: self.state.registers.pc,
+                            opcode,
+                            cycles,
+                        });
+                        Ok(cycles)
+                    }
+                    Err(BackendError::CpuAddressError { .. }) => {
+                        self.enter_exception(bus, 3, None)?;
+                        self.emit_debug_event(M68kDebugEvent::ExceptionEntered {
+                            vector: 3,
+                            pc: start_pc,
+                        });
+                        Ok(ADDRESS_ERROR_ENTRY_CYCLES)
+                    }
+                    Err(e) => Err(e),
+                }
+            })() {
+                Ok(cycles) => cycles,
+                Err(BackendError::CpuAddressError { .. }) => {
+                    // Address error during fetch/decode - enter vector 3
+                    self.enter_exception(bus, 3, None)?;
+                    self.emit_debug_event(M68kDebugEvent::ExceptionEntered {
+                        vector: 3,
+                        pc: start_pc,
+                    });
+                    ADDRESS_ERROR_ENTRY_CYCLES
+                }
+                Err(e) => return Err(e),
+            };
 
             consumed = consumed.saturating_add(instruction_cycles);
         }

@@ -4,6 +4,8 @@
 ## Constraints and guidelines
 
 - Our primary source of truth is the [TiEmu project (kept here as a git submodule)](/C-ref) (written in C).
+- We don't care about regressions in the rust code until
+  the ti-emu-68k crate hits v1.0 (true stability).
 - run tests with `cargo test` to validate existing functionality.
 - new functionality should be verified using new or existing tests.
   - new tests should be isolated to the module that the test is focused on.

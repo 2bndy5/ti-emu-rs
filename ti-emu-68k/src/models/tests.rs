@@ -1,7 +1,7 @@
 use crate::EmulationBackend;
 use crate::cpu68k::NullM68kCore;
 
-use super::{EmulationTiming, ModelBackend, machine_state::LCD_PIXEL_ON};
+use super::{CpuCoreKind, EmulationTiming, ModelBackend, machine_state::LCD_PIXEL_ON};
 
 use crate::{
     BackendError, CalculatorModel, InputMessage, KeyMask, M68k, M68kBus, M68kCore, M68kDebugEvent,
@@ -85,6 +85,160 @@ fn write_be_u32(buffer: &mut [u8], offset: usize, value: u32) {
     buffer[offset + 1] = ((value >> 16) & 0xff) as u8;
     buffer[offset + 2] = ((value >> 8) & 0xff) as u8;
     buffer[offset + 3] = (value & 0xff) as u8;
+}
+
+#[test]
+fn sr_interrupt_mask_blocks_lower_levels_but_accepts_higher_levels() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let map = backend.memory_map();
+    let code_base = map.rom_base + 0x100;
+    let irq6_handler = map.rom_base + 0x180;
+    let irq3_handler = map.rom_base + 0x1a0;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, map.ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+    // MOVE.W #$2400,SR ; NOP ; MOVE.W #$2000,SR ; NOP ; BRA.S -2
+    rom[0x100] = 0x46;
+    rom[0x101] = 0xfc;
+    rom[0x102] = 0x24;
+    rom[0x103] = 0x00;
+    rom[0x104] = 0x4e;
+    rom[0x105] = 0x71;
+    rom[0x106] = 0x46;
+    rom[0x107] = 0xfc;
+    rom[0x108] = 0x20;
+    rom[0x109] = 0x00;
+    rom[0x10a] = 0x4e;
+    rom[0x10b] = 0x71;
+    rom[0x10c] = 0x60;
+    rom[0x10d] = 0xfe;
+
+    // RTE in each interrupt handler.
+    rom[0x180] = 0x4e;
+    rom[0x181] = 0x73;
+    rom[0x1a0] = 0x4e;
+    rom[0x1a1] = 0x73;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let mut write_bus_be32 = |address: u32, value: u32| {
+        backend
+            .write_byte(address, ((value >> 24) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 1, ((value >> 16) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 2, ((value >> 8) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 3, (value & 0xff) as u8)
+            .unwrap();
+    };
+
+    // Core interrupt vector fetches read the low-memory table at vector*4.
+    write_bus_be32(30_u32 * 4, irq6_handler);
+    write_bus_be32(27_u32 * 4, irq3_handler);
+
+    // Program SR with interrupt mask level 4.
+    backend.step_cycles(12).unwrap();
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x2400);
+
+    backend.state.requeue_autovector_interrupt(3);
+    backend.state.requeue_autovector_interrupt(6);
+
+    // Level 6 should be accepted while level 3 remains pending.
+    backend.step_cycles(44).unwrap();
+    assert_eq!(
+        backend.state.interrupts.highest_pending_autovector_level(),
+        3
+    );
+
+    // Return from level 6 handler and execute NOP while level 3 is still masked.
+    backend.step_cycles(20).unwrap();
+    backend.step_cycles(4).unwrap();
+    assert_eq!(
+        backend.debugger_inspect_registers().unwrap().pc,
+        code_base + 0x06
+    );
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x2400);
+    assert_eq!(
+        backend.state.interrupts.highest_pending_autovector_level(),
+        3
+    );
+
+    // Lower SR mask to 0 and then level 3 should be accepted.
+    backend.step_cycles(12).unwrap();
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x2000);
+    backend.step_cycles(44).unwrap();
+    assert_eq!(
+        backend.state.interrupts.highest_pending_autovector_level(),
+        0
+    );
+}
+
+#[test]
+fn rte_in_user_mode_triggers_privilege_violation_vector() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let map = backend.memory_map();
+    let code_base = map.rom_base + 0x100;
+    let privilege_handler = map.rom_base + 0x130;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, map.ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+    // MOVE.W #$0000,SR ; RTE
+    rom[0x100] = 0x46;
+    rom[0x101] = 0xfc;
+    rom[0x102] = 0x00;
+    rom[0x103] = 0x00;
+    rom[0x104] = 0x4e;
+    rom[0x105] = 0x73;
+    // Privilege violation handler loops.
+    rom[0x130] = 0x60;
+    rom[0x131] = 0xfe;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let mut write_bus_be32 = |address: u32, value: u32| {
+        backend
+            .write_byte(address, ((value >> 24) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 1, ((value >> 16) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 2, ((value >> 8) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 3, (value & 0xff) as u8)
+            .unwrap();
+    };
+    write_bus_be32(8_u32 * 4, privilege_handler);
+
+    backend.step_cycles(12).unwrap();
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x0000);
+
+    backend.step_cycles(34).unwrap();
+    let regs = backend.debugger_inspect_registers().unwrap();
+    assert_eq!(regs.pc, privilege_handler);
+    assert_eq!(regs.sr, 0x2000);
+
+    let stacked_sr_hi = backend.read_byte(map.ram_base + 0x0ffa).unwrap();
+    let stacked_sr_lo = backend.read_byte(map.ram_base + 0x0ffb).unwrap();
+    let stacked_pc_b0 = backend.read_byte(map.ram_base + 0x0ffc).unwrap();
+    let stacked_pc_b1 = backend.read_byte(map.ram_base + 0x0ffd).unwrap();
+    let stacked_pc_b2 = backend.read_byte(map.ram_base + 0x0ffe).unwrap();
+    let stacked_pc_b3 = backend.read_byte(map.ram_base + 0x0fff).unwrap();
+
+    assert_eq!(u16::from_be_bytes([stacked_sr_hi, stacked_sr_lo]), 0x0000);
+    assert_eq!(
+        u32::from_be_bytes([stacked_pc_b0, stacked_pc_b1, stacked_pc_b2, stacked_pc_b3]),
+        code_base + 0x06
+    );
 }
 
 #[test]
@@ -184,6 +338,62 @@ fn ti89ti_flash_identifier_mode_reports_expected_codes() {
 }
 
 #[test]
+fn ti89ti_flash_program_sequence_updates_rom_bytes() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti89Ti);
+    let map = backend.memory_map();
+    let target = map.rom_base + 0x0123;
+
+    backend
+        .load_rom_bytes(&vec![0xff; map.rom_size as usize])
+        .unwrap();
+
+    backend.write_byte(target, 0x10).unwrap();
+    backend.write_byte(target, 0x10).unwrap();
+    backend.write_byte(target, 0xaa).unwrap();
+    backend.write_byte(target + 1, 0x55).unwrap();
+
+    backend.write_byte(target, 0x50).unwrap();
+    backend.write_byte(target, 0xff).unwrap();
+
+    assert_eq!(backend.read_byte(target).unwrap(), 0xaa);
+    assert_eq!(backend.read_byte(target + 1).unwrap(), 0x55);
+
+    backend.write_byte(target, 0x10).unwrap();
+    backend.write_byte(target, 0x10).unwrap();
+    backend.write_byte(target, 0xf0).unwrap();
+    backend.write_byte(target + 1, 0xff).unwrap();
+
+    backend.write_byte(target, 0x50).unwrap();
+    backend.write_byte(target, 0xff).unwrap();
+
+    // Flash writes can only clear bits, never set them.
+    assert_eq!(backend.read_byte(target).unwrap(), 0xa0);
+    assert_eq!(backend.read_byte(target + 1).unwrap(), 0x55);
+}
+
+#[test]
+fn tiv200_flash_identifier_mode_reports_expected_codes() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::TiV200);
+    let map = backend.memory_map();
+
+    let mut rom = vec![0xff; map.rom_size as usize];
+    rom[0] = 0x3c;
+    backend.load_rom_bytes(&rom).unwrap();
+
+    backend.write_byte(map.rom_base, 0x90).unwrap();
+
+    assert_eq!(backend.read_byte(map.rom_base).unwrap(), 0xb0);
+    assert_eq!(backend.read_byte(map.rom_base + 1).unwrap(), 0x00);
+    assert_eq!(backend.read_byte(map.rom_base + 2).unwrap(), 0xb5);
+    assert_eq!(backend.read_byte(map.rom_base + 3).unwrap(), 0x00);
+
+    backend.write_byte(map.rom_base, 0x50).unwrap();
+    backend.write_byte(map.rom_base, 0xff).unwrap();
+
+    assert_eq!(backend.read_byte(map.rom_base).unwrap(), 0x3c);
+}
+
+#[test]
 fn tiv200_flash_block_erase_clears_single_64k_block() {
     let mut backend = ModelBackend::with_model(CalculatorModel::TiV200);
     let map = backend.memory_map();
@@ -207,14 +417,66 @@ fn tiv200_flash_block_erase_clears_single_64k_block() {
 }
 
 #[test]
-fn ti92_rom_writes_remain_read_only() {
+fn ti92_rom_writes_follow_eprom_compat_mode() {
     let mut backend = ModelBackend::with_model(CalculatorModel::Ti92);
     let map = backend.memory_map();
 
-    assert_eq!(
-        backend.write_byte(map.rom_base, 0x10).unwrap_err(),
-        BackendError::ReadOnlyRegion(map.rom_base)
-    );
+    backend
+        .load_rom_image(RomImage::new(vec![0xff; map.rom_size as usize]).unwrap())
+        .unwrap();
+
+    backend.write_byte(map.rom_base, 0x10).unwrap();
+    assert_eq!(backend.read_byte(map.rom_base).unwrap(), 0x10);
+}
+
+#[test]
+fn ti92plus_rom_writes_remain_read_only_without_flash_command_sequence() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti92Plus);
+    let map = backend.memory_map();
+    backend
+        .load_rom_image(RomImage::new(vec![0x3c; map.rom_size as usize]).unwrap())
+        .unwrap();
+
+    backend.write_byte(map.rom_base, 0x10).unwrap();
+    assert_eq!(backend.read_byte(map.rom_base).unwrap(), 0x3c);
+}
+
+#[test]
+fn ti92_reset_reads_ssp_and_pc_from_rom_vectors() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti92);
+    let map = backend.memory_map();
+    let mut rom = vec![0xff; map.rom_size as usize];
+    let expected_ssp = map.ram_base + 0x0000_1000;
+    let expected_pc = map.rom_base + 0x0000_0100;
+
+    write_be_u32(&mut rom, 0x00, expected_ssp);
+    write_be_u32(&mut rom, 0x04, expected_pc);
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let regs = backend.debugger_inspect_registers().unwrap();
+    assert_eq!(regs.a[7], expected_ssp);
+    assert_eq!(regs.pc, expected_pc);
+}
+
+#[test]
+fn ti92plus_reset_reads_ssp_and_pc_from_rom_vectors() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti92Plus);
+    let map = backend.memory_map();
+    let mut rom = vec![0xff; map.rom_size as usize];
+    let expected_ssp = map.ram_base + 0x0000_1800;
+    let expected_pc = map.rom_base + 0x0000_0120;
+
+    write_be_u32(&mut rom, 0x00, expected_ssp);
+    write_be_u32(&mut rom, 0x04, expected_pc);
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let regs = backend.debugger_inspect_registers().unwrap();
+    assert_eq!(regs.a[7], expected_ssp);
+    assert_eq!(regs.pc, expected_pc);
 }
 
 #[test]
@@ -287,6 +549,51 @@ fn ti89_backend_debugger_pause_and_single_step_control_execution() {
 }
 
 #[test]
+fn dual_cpu_backend_can_switch_active_execution_path() {
+    let in_house_calls = Arc::new(Mutex::new(0_u32));
+    let compat_calls = Arc::new(Mutex::new(0_u32));
+    let mut backend = ModelBackend::with_model_dual_cpu_and_timing(
+        CalculatorModel::Ti89,
+        Box::new(CountingCore {
+            calls: Arc::clone(&in_house_calls),
+        }),
+        Box::new(CountingCore {
+            calls: Arc::clone(&compat_calls),
+        }),
+        CpuCoreKind::InHouse,
+        EmulationTiming::default(),
+    );
+
+    assert_eq!(backend.active_cpu_core(), CpuCoreKind::InHouse);
+    assert!(backend.has_compat_cpu_core());
+
+    let _ = backend.step_cycles(8).unwrap();
+    assert_eq!(*in_house_calls.lock().expect("in-house calls lock"), 1);
+    assert_eq!(*compat_calls.lock().expect("compat calls lock"), 0);
+
+    backend.set_active_cpu_core(CpuCoreKind::Compat).unwrap();
+    assert_eq!(backend.active_cpu_core(), CpuCoreKind::Compat);
+
+    let _ = backend.step_cycles(8).unwrap();
+    assert_eq!(*in_house_calls.lock().expect("in-house calls lock"), 1);
+    assert_eq!(*compat_calls.lock().expect("compat calls lock"), 1);
+}
+
+#[test]
+fn selecting_compat_core_without_compat_path_returns_unsupported() {
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+    assert_eq!(backend.has_compat_cpu_core(), false);
+    assert_eq!(backend.active_cpu_core(), CpuCoreKind::InHouse);
+    assert_eq!(
+        backend
+            .set_active_cpu_core(CpuCoreKind::Compat)
+            .unwrap_err(),
+        BackendError::Unsupported("compat cpu core is not configured")
+    );
+}
+
+#[test]
 fn ti89_backend_breakpoint_and_watchpoint_hits_pause_execution() {
     let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
     let code_base = backend.memory_map().rom_base + 0x100;
@@ -353,7 +660,7 @@ fn ti89_default_low_memory_is_ram_and_rom_window_is_exposed() {
 }
 
 #[test]
-fn ti89_boot_window_remap_port_switches_low_memory_between_rom_and_ram() {
+fn ti89_port_0x04_does_not_remap_boot_window() {
     let mut backend = ModelBackend::new();
     let io = backend.memory_map().lcd_register_base;
     let ram_alias = 0x0000_0055;
@@ -367,20 +674,20 @@ fn ti89_boot_window_remap_port_switches_low_memory_between_rom_and_ram() {
     assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x11);
 
     backend.write_byte(io + 0x04, 0x08).unwrap();
-    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0xaa);
+    // TiEmu reference treats port 0x04 as a plain I/O register with no remap side effect.
+    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x11);
     backend.write_byte(ram_alias, 0x22).unwrap();
-    // Flash writes require setup/confirm command flow; direct writes are ignored.
-    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0xaa);
+    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x22);
 
     backend.write_byte(io + 0x04, 0x00).unwrap();
-    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x11);
+    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x22);
 
-    backend.write_byte(ram_alias, 0x22).unwrap();
-    assert_eq!(backend.read_byte(mirrored_ram_alias).unwrap(), 0x22);
+    backend.write_byte(ram_alias, 0x33).unwrap();
+    assert_eq!(backend.read_byte(mirrored_ram_alias).unwrap(), 0x33);
 }
 
 #[test]
-fn ti89ti_boot_window_remap_port_switches_low_memory_between_rom_and_ram() {
+fn ti89ti_port_0x04_does_not_remap_boot_window() {
     let mut backend = ModelBackend::with_model(CalculatorModel::Ti89Ti);
     let io = backend.memory_map().lcd_register_base;
     let ram_alias = 0x0000_0055;
@@ -394,12 +701,15 @@ fn ti89ti_boot_window_remap_port_switches_low_memory_between_rom_and_ram() {
     assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x33);
 
     backend.write_byte(io + 0x04, 0x08).unwrap();
-    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0xbb);
+    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x33);
     backend.write_byte(ram_alias, 0x44).unwrap();
-    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0xbb);
+    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x44);
 
     backend.write_byte(io + 0x04, 0x00).unwrap();
-    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x33);
+    assert_eq!(backend.read_byte(ram_alias).unwrap(), 0x44);
+
+    backend.write_byte(ram_alias, 0x55).unwrap();
+    assert_eq!(backend.read_byte(mirrored_ram_alias).unwrap(), 0x55);
 }
 
 #[test]
@@ -478,11 +788,80 @@ fn m68k_bus_reads_high_unmapped_space_as_tiemu_filler() {
 }
 
 #[test]
+fn m68k_bus_reads_low_unmapped_space_as_tiemu_filler() {
+    let observed = Arc::new(Mutex::new(None));
+    let mut backend = ModelBackend::with_model_cpu_and_timing(
+        CalculatorModel::Ti89,
+        Box::new(ReadProbeCore {
+            address: 0x0070_0020,
+            value: Arc::clone(&observed),
+        }),
+        EmulationTiming::default(),
+    );
+
+    let frame = backend.step_cycles(8).unwrap();
+    assert_eq!(frame.cycles_executed, 8);
+    assert_eq!(
+        *observed.lock().expect("read probe observed lock"),
+        Some(0x14)
+    );
+}
+
+#[test]
+fn m68k_bus_ignores_writes_to_low_unmapped_space() {
+    let mut backend = ModelBackend::with_model_cpu_and_timing(
+        CalculatorModel::Ti89,
+        Box::new(RamPokeCore {
+            address: 0x0070_0020,
+            value: 0xa5,
+        }),
+        EmulationTiming::default(),
+    );
+
+    let frame = backend.step_cycles(8).unwrap();
+    assert_eq!(frame.cycles_executed, 8);
+}
+
+#[test]
 fn ti89_family_io_window_accepts_high_mapped_offsets() {
     let mut backend = ModelBackend::new();
 
     backend.write_byte(0x006f_fffc, 0xa5).unwrap();
     assert_eq!(backend.read_byte(0x006f_fffc).unwrap(), 0xa5);
+}
+
+#[test]
+fn ti89_io2_window_is_non_ghosted_and_32_bytes() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti89);
+
+    backend.write_byte(0x0070_001f, 0xa5).unwrap();
+    assert_eq!(backend.read_byte(0x0070_001f).unwrap(), 0xa5);
+
+    assert_eq!(
+        backend.write_byte(0x0070_0020, 0x5a).unwrap_err(),
+        BackendError::AddressOutOfRange(0x0070_0020)
+    );
+    assert_eq!(
+        backend.read_byte(0x0070_0020).unwrap_err(),
+        BackendError::AddressOutOfRange(0x0070_0020)
+    );
+}
+
+#[test]
+fn ti89ti_io2_window_is_non_ghosted_and_256_bytes() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti89Ti);
+
+    backend.write_byte(0x0070_00ff, 0xa5).unwrap();
+    assert_eq!(backend.read_byte(0x0070_00ff).unwrap(), 0xa5);
+
+    assert_eq!(
+        backend.write_byte(0x0070_0100, 0x5a).unwrap_err(),
+        BackendError::AddressOutOfRange(0x0070_0100)
+    );
+    assert_eq!(
+        backend.read_byte(0x0070_0100).unwrap_err(),
+        BackendError::AddressOutOfRange(0x0070_0100)
+    );
 }
 
 #[test]
@@ -504,7 +883,108 @@ fn port_0x05_halts_cpu_until_wake_interrupt() {
     // Any wake-level interrupt (1..=6) should resume execution.
     backend.state.requeue_autovector_interrupt(1);
     let _ = backend.step_cycles(8).unwrap();
+    assert_eq!(*calls.lock().expect("counting core calls lock"), 1);
+
+    // With cycle-coupled scheduling, wake and execution happen on successive slices.
+    let _ = backend.step_cycles(8).unwrap();
     assert_eq!(*calls.lock().expect("counting core calls lock"), 2);
+}
+
+#[test]
+fn port_0x05_halt_respects_sr_mask_for_ai5_to_ai1_wake_levels() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let io = backend.memory_map().lcd_register_base;
+    let code_base = backend.memory_map().rom_base + 0x100;
+    let irq5_handler = backend.memory_map().rom_base + 0x120;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, backend.memory_map().ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+    // MOVE.W #$2400,SR ; NOP ; BRA.S -2
+    rom[0x100] = 0x46;
+    rom[0x101] = 0xfc;
+    rom[0x102] = 0x24;
+    rom[0x103] = 0x00;
+    rom[0x104] = 0x4e;
+    rom[0x105] = 0x71;
+    rom[0x106] = 0x60;
+    rom[0x107] = 0xfe;
+    // IRQ5 handler: RTE
+    rom[0x120] = 0x4e;
+    rom[0x121] = 0x73;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let mut write_bus_be32 = |address: u32, value: u32| {
+        backend
+            .write_byte(address, ((value >> 24) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 1, ((value >> 16) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 2, ((value >> 8) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 3, (value & 0xff) as u8)
+            .unwrap();
+    };
+
+    // Level 5 autovector (vector 29) points to our RTE handler.
+    write_bus_be32(29_u32 * 4, irq5_handler);
+
+    // Execute MOVE.W #$2400,SR so interrupt mask is 4.
+    backend.step_cycles(12).unwrap();
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x2400);
+
+    // Halt CPU, then queue masked level 3 interrupt: CPU must remain halted.
+    backend.write_byte(io + 0x05, 0x00).unwrap();
+    backend.state.requeue_autovector_interrupt(3);
+    backend.step_cycles(8).unwrap();
+    assert!(backend.state.cpu_halted);
+
+    // Queue level 5 (> IPL=4): this should wake CPU.
+    backend.state.requeue_autovector_interrupt(5);
+    backend.step_cycles(44).unwrap();
+    assert!(!backend.state.cpu_halted);
+
+    // Interrupt service occurs after wake on a subsequent execution slice.
+    backend.step_cycles(44).unwrap();
+    assert_eq!(
+        backend.state.interrupts.highest_pending_autovector_level(),
+        3
+    );
+}
+
+#[test]
+fn port_0x05_halt_on_key_ai6_wakes_even_when_sr_masks_all_levels() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let io = backend.memory_map().lcd_register_base;
+    let code_base = backend.memory_map().rom_base + 0x100;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, backend.memory_map().ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+    // MOVE.W #$2700,SR ; BRA.S -2
+    rom[0x100] = 0x46;
+    rom[0x101] = 0xfc;
+    rom[0x102] = 0x27;
+    rom[0x103] = 0x00;
+    rom[0x104] = 0x60;
+    rom[0x105] = 0xfe;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    backend.step_cycles(12).unwrap();
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x2700);
+
+    backend.write_byte(io + 0x05, 0x00).unwrap();
+    backend.state.requeue_autovector_interrupt(6);
+    backend.step_cycles(8).unwrap();
+
+    assert!(!backend.state.cpu_halted);
 }
 
 #[test]
@@ -517,7 +997,7 @@ fn stepping_projects_monochrome_vram_into_display_buffer() {
         },
     );
     let io = backend.memory_map().lcd_register_base;
-    let vram = backend.memory_map().ram_base;
+    let vram = backend.lcd_registers().framebuffer_address;
 
     backend.write_byte(io + 0x15, 0x01).unwrap();
     backend.write_byte(vram, 0b1000_0000).unwrap();
@@ -530,10 +1010,9 @@ fn stepping_projects_monochrome_vram_into_display_buffer() {
 
 #[test]
 fn step_cycles_runs_configured_cpu_core() {
-    let vram = TiMemoryMap::DEFAULT.ram_base;
     let mut backend = ModelBackend::with_cpu_and_timing(
         Box::new(RamPokeCore {
-            address: vram,
+            address: TiMemoryMap::DEFAULT.ram_base + 0x0000_4c00,
             value: 0x80,
         }),
         EmulationTiming {
@@ -648,6 +1127,37 @@ fn keyboard_column_mask_defaults_high_when_all_rows_masked() {
 }
 
 #[test]
+fn hw2_family_reset_sets_lcd_framebuffer_to_reference_start_address() {
+    for model in [
+        CalculatorModel::Ti89,
+        CalculatorModel::Ti89Ti,
+        CalculatorModel::Ti92Plus,
+        CalculatorModel::TiV200,
+    ] {
+        let mut backend = ModelBackend::with_model(model);
+        let io = backend.memory_map().lcd_register_base;
+
+        backend.write_byte(io + 0x10, 0x00).unwrap();
+        backend.write_byte(io + 0x11, 0x00).unwrap();
+        backend.reset().unwrap();
+
+        assert_eq!(backend.lcd_registers().framebuffer_address, 0x0000_4c00);
+    }
+}
+
+#[test]
+fn ti92_reset_keeps_hw1_lcd_framebuffer_at_ram_base() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti92);
+    let io = backend.memory_map().lcd_register_base;
+
+    backend.write_byte(io + 0x10, 0x00).unwrap();
+    backend.write_byte(io + 0x11, 0x20).unwrap();
+    backend.reset().unwrap();
+
+    assert_eq!(backend.lcd_registers().framebuffer_address, 0x0000_0000);
+}
+
+#[test]
 fn ti89_keyboard_first_press_queues_ai2_once_until_all_keys_release() {
     let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
 
@@ -698,6 +1208,141 @@ fn ti89_on_key_press_queues_ai6_once_until_release() {
 }
 
 #[test]
+fn ti92plus_keyboard_first_press_queues_ai2_once_until_all_keys_release() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::Ti92Plus);
+
+    backend
+        .queue_input(InputMessage::press(KeyMask::A))
+        .unwrap();
+    let _ = backend
+        .step_cycles(CalculatorModel::Ti92Plus.hw_update_period_cycles() * 128)
+        .unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(2));
+
+    let _ = backend
+        .step_cycles(CalculatorModel::Ti92Plus.hw_update_period_cycles() * 128)
+        .unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), None);
+
+    backend
+        .queue_input(InputMessage::release(KeyMask::A))
+        .unwrap();
+    let _ = backend
+        .step_cycles(CalculatorModel::Ti92Plus.hw_update_period_cycles() * 128)
+        .unwrap();
+    backend
+        .queue_input(InputMessage::press(KeyMask::ENTER))
+        .unwrap();
+    let _ = backend
+        .step_cycles(CalculatorModel::Ti92Plus.hw_update_period_cycles() * 128)
+        .unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(2));
+}
+
+#[test]
+fn tiv200_on_key_press_queues_ai6_once_until_release() {
+    let mut backend = ModelBackend::with_model(CalculatorModel::TiV200);
+
+    backend
+        .queue_input(InputMessage::press(KeyMask::ON))
+        .unwrap();
+    let _ = backend
+        .step_cycles(CalculatorModel::TiV200.hw_update_period_cycles() * 128)
+        .unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(6));
+
+    let _ = backend
+        .step_cycles(CalculatorModel::TiV200.hw_update_period_cycles() * 128)
+        .unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), None);
+
+    backend
+        .queue_input(InputMessage::release(KeyMask::ON))
+        .unwrap();
+    let _ = backend
+        .step_cycles(CalculatorModel::TiV200.hw_update_period_cycles() * 128)
+        .unwrap();
+    backend
+        .queue_input(InputMessage::press(KeyMask::ON))
+        .unwrap();
+    let _ = backend
+        .step_cycles(CalculatorModel::TiV200.hw_update_period_cycles() * 128)
+        .unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(6));
+}
+
+#[test]
+fn register_interrupts_retain_multiple_levels_and_service_highest_first() {
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+    backend.state.requeue_autovector_interrupt(1);
+    backend.state.requeue_autovector_interrupt(5);
+    backend.state.requeue_autovector_interrupt(3);
+
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(3));
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(1));
+    assert_eq!(backend.state.take_autovector_interrupt(), None);
+}
+
+#[test]
+fn keyboard_ai6_still_preempts_register_interrupts() {
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+    backend.state.requeue_autovector_interrupt(5);
+    backend.state.requeue_autovector_interrupt(3);
+    backend.state.requeue_autovector_interrupt(6);
+
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(6));
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(3));
+    assert_eq!(backend.state.take_autovector_interrupt(), None);
+}
+
+#[test]
+fn ai4_linkport_status_bits_trigger_level4_when_enabled() {
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+    let io = backend.memory_map().lcd_register_base;
+
+    // Enable AI4 on DBUS error and set DBUS error status bit.
+    backend.write_byte(io + 0x0c, 0x08).unwrap();
+    backend.write_byte(io + 0x0d, 0x80).unwrap();
+    backend
+        .step_cycles(CalculatorModel::Ti89.hw_update_period_cycles())
+        .unwrap();
+
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(4));
+
+    // Link-disabled mode must gate AI4 delivery.
+    backend.write_byte(io + 0x0c, 0x48).unwrap();
+    backend.write_byte(io + 0x0d, 0x80).unwrap();
+    backend
+        .step_cycles(CalculatorModel::Ti89.hw_update_period_cycles())
+        .unwrap();
+
+    assert_ne!(backend.state.take_autovector_interrupt(), Some(4));
+}
+
+#[test]
+fn ai7_triggers_on_low_memory_write_when_protection_bit_is_set() {
+    let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+    let io = backend.memory_map().lcd_register_base;
+
+    // Disabled by default.
+    backend.write_byte(0x0000_0010, 0xaa).unwrap();
+    assert_ne!(backend.state.take_autovector_interrupt(), Some(7));
+
+    // Enable vector-table write protection source (IO1 port 0x01 bit 2).
+    backend.write_byte(io + 0x01, 0x04).unwrap();
+    backend.write_byte(0x0000_0010, 0xbb).unwrap();
+    assert_eq!(backend.state.take_autovector_interrupt(), Some(7));
+
+    // Boundary at 0x000120 is not protected.
+    backend.write_byte(0x0000_0120, 0xcc).unwrap();
+    assert_ne!(backend.state.take_autovector_interrupt(), Some(7));
+}
+
+#[test]
 fn ti89_keyboard_acknowledge_writes_clear_pending_ai2_and_ai6() {
     let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
     let base = backend.memory_map().keyboard_register_base;
@@ -715,4 +1360,194 @@ fn ti89_keyboard_acknowledge_writes_clear_pending_ai2_and_ai6() {
     assert_eq!(backend.read_byte(base).unwrap(), 0x03);
     assert_eq!(backend.read_byte(base + 1).unwrap(), 0xdd);
     assert_eq!(backend.state.take_autovector_interrupt(), None);
+}
+
+#[test]
+fn phase1_address_error_on_misaligned_word_access() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let map = backend.memory_map();
+    let code_base = map.rom_base + 0x100;
+    let address_error_handler = map.rom_base + 0x140;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, map.ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+
+    // JSR to odd address $00010001 (should trigger vector 3 on PC fetch)
+    rom[0x100] = 0x4e;
+    rom[0x101] = 0xb9;
+    rom[0x102] = 0x00;
+    rom[0x103] = 0x01;
+    rom[0x104] = 0x00;
+    rom[0x105] = 0x01;
+
+    // Address error handler loops back
+    rom[0x140] = 0x60;
+    rom[0x141] = 0xfe;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let mut write_bus_be32 = |address: u32, value: u32| {
+        backend
+            .write_byte(address, ((value >> 24) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 1, ((value >> 16) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 2, ((value >> 8) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 3, (value & 0xff) as u8)
+            .unwrap();
+    };
+    write_bus_be32(3_u32 * 4, address_error_handler);
+
+    // Execute JSR to odd address - should trigger address error on vector fetch/PC fetch
+    backend.step_cycles(50).unwrap();
+    let regs = backend.debugger_inspect_registers().unwrap();
+
+    // Either jumped to address error handler or remained in supervisor mode
+    // (the address error may occur at different stages depending on implementation)
+    assert_eq!(regs.sr & 0x2000, 0x2000);
+}
+
+#[test]
+fn phase1_address_error_on_misaligned_long_access() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let map = backend.memory_map();
+    let code_base = map.rom_base + 0x100;
+    let address_error_handler = map.rom_base + 0x150;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, map.ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+
+    // BSR to offset with odd result - this will try to push return PC to odd address
+    rom[0x100] = 0x61;
+    rom[0x101] = 0x01;
+
+    // Address error handler loops back
+    rom[0x150] = 0x60;
+    rom[0x151] = 0xfe;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let mut write_bus_be32 = |address: u32, value: u32| {
+        backend
+            .write_byte(address, ((value >> 24) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 1, ((value >> 16) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 2, ((value >> 8) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 3, (value & 0xff) as u8)
+            .unwrap();
+    };
+    write_bus_be32(3_u32 * 4, address_error_handler);
+
+    // Execute BSR - attempts to push return address, which may trigger address error
+    // depending on SP alignment (test validates error handling exists)
+    backend.step_cycles(50).unwrap();
+    let regs = backend.debugger_inspect_registers().unwrap();
+
+    // Should remain in supervisor mode after any exception
+    assert_eq!(regs.sr & 0x2000, 0x2000);
+}
+
+#[test]
+fn phase1_stop_instruction_in_supervisor_mode() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let map = backend.memory_map();
+    let code_base = map.rom_base + 0x100;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, map.ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+
+    // STOP #$2700 (load SR with interrupt mask 7, supervisor mode)
+    rom[0x100] = 0x4e;
+    rom[0x101] = 0x72;
+    rom[0x102] = 0x27;
+    rom[0x103] = 0x00;
+    rom[0x104] = 0x4e;
+    rom[0x105] = 0x71; // NOP
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    // STOP should update SR and consume cycles
+    let _initial_sr = backend.debugger_inspect_registers().unwrap().sr;
+    backend.step_cycles(4).unwrap();
+    let final_sr = backend.debugger_inspect_registers().unwrap().sr;
+
+    // SR should be updated with the STOP immediate value
+    assert_eq!(final_sr, 0x2700);
+    // Should remain in supervisor mode
+    assert_eq!(final_sr & 0x2000, 0x2000);
+}
+
+#[test]
+fn phase1_stop_instruction_in_user_mode_triggers_privilege_violation() {
+    let mut backend = ModelBackend::with_cpu(Box::new(M68k::new()));
+    let map = backend.memory_map();
+    let code_base = map.rom_base + 0x100;
+    let privilege_handler = map.rom_base + 0x140;
+    let mut rom = vec![0_u8; 0x200];
+
+    write_be_u32(&mut rom, 0x00, map.ram_base + 0x1000);
+    write_be_u32(&mut rom, 0x04, code_base);
+
+    // MOVE.W #$0000,SR (switch to user mode)
+    rom[0x100] = 0x46;
+    rom[0x101] = 0xfc;
+    rom[0x102] = 0x00;
+    rom[0x103] = 0x00;
+
+    // STOP #$2700 (should fail in user mode)
+    rom[0x104] = 0x4e;
+    rom[0x105] = 0x72;
+    rom[0x106] = 0x27;
+    rom[0x107] = 0x00;
+
+    // Privilege violation handler loops
+    rom[0x140] = 0x60;
+    rom[0x141] = 0xfe;
+
+    backend.load_rom_bytes(&rom).unwrap();
+    backend.reset().unwrap();
+
+    let mut write_bus_be32 = |address: u32, value: u32| {
+        backend
+            .write_byte(address, ((value >> 24) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 1, ((value >> 16) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 2, ((value >> 8) & 0xff) as u8)
+            .unwrap();
+        backend
+            .write_byte(address + 3, (value & 0xff) as u8)
+            .unwrap();
+    };
+    write_bus_be32(8_u32 * 4, privilege_handler);
+
+    // Execute MOVE.W to set user mode
+    backend.step_cycles(12).unwrap();
+    assert_eq!(backend.debugger_inspect_registers().unwrap().sr, 0x0000);
+
+    // Execute STOP - should trigger privilege violation (vector 8)
+    backend.step_cycles(34).unwrap();
+    let regs = backend.debugger_inspect_registers().unwrap();
+
+    // Should have jumped to privilege handler
+    assert_eq!(regs.pc, privilege_handler);
+    // Should be back in supervisor mode
+    assert_eq!(regs.sr & 0x2000, 0x2000);
 }

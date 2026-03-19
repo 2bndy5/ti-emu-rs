@@ -24,6 +24,7 @@ impl ModelInterruptRegisterProfile {
             CalculatorModel::Ti89
             | CalculatorModel::Ti89Ti
             | CalculatorModel::Ti92
+            | CalculatorModel::Ti92Plus
             | CalculatorModel::TiV200 => None,
         }
     }

@@ -18,8 +18,8 @@ pub use display::{DisplayBuffer, DisplayGeometry, DisplayUpdate};
 pub use error::BackendError;
 pub use input::{InputMessage, KeyMask, KeyboardScan};
 pub use models::{
-    CalculatorModel, EmulationBackend, EmulationTiming, FrameExecution, LcdRegisters, ModelBackend,
-    ModelSpec,
+    CalculatorModel, CpuCoreKind, EmulationBackend, EmulationTiming, FrameExecution, LcdRegisters,
+    ModelBackend, ModelSpec,
     memory_map::{MemoryRegion, TiMemoryMap},
 };
 #[cfg(feature = "debugger")]

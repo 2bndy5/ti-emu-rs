@@ -58,11 +58,87 @@ use super::{
 };
 pub use crate::registers::{InterruptRegisters, KeyboardRegisters, LcdRegisters};
 
+/// Selects which CPU implementation path drives emulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuCoreKind {
+    /// Current in-house Rust 68k implementation.
+    InHouse,
+    /// Future compatibility-oriented 68k implementation.
+    Compat,
+}
+
+struct CpuCoreDispatch {
+    in_house: Box<dyn M68kCore>,
+    compat: Option<Box<dyn M68kCore>>,
+    active: CpuCoreKind,
+}
+
+impl CpuCoreDispatch {
+    fn new(in_house: Box<dyn M68kCore>) -> Self {
+        Self {
+            in_house,
+            compat: None,
+            active: CpuCoreKind::InHouse,
+        }
+    }
+
+    fn with_dual_path(
+        in_house: Box<dyn M68kCore>,
+        compat: Box<dyn M68kCore>,
+        active: CpuCoreKind,
+    ) -> Self {
+        Self {
+            in_house,
+            compat: Some(compat),
+            active,
+        }
+    }
+
+    const fn active_kind(&self) -> CpuCoreKind {
+        self.active
+    }
+
+    const fn has_compat(&self) -> bool {
+        self.compat.is_some()
+    }
+
+    fn set_active_kind(&mut self, kind: CpuCoreKind) -> Result<(), BackendError> {
+        if matches!(kind, CpuCoreKind::Compat) && self.compat.is_none() {
+            return Err(BackendError::Unsupported(
+                "compat cpu core is not configured",
+            ));
+        }
+
+        self.active = kind;
+        Ok(())
+    }
+
+    fn active_core_mut(&mut self) -> &mut dyn M68kCore {
+        match self.active {
+            CpuCoreKind::InHouse => self.in_house.as_mut(),
+            CpuCoreKind::Compat => match self.compat.as_deref_mut() {
+                Some(core) => core,
+                None => unreachable!("compat core must exist when selected"),
+            },
+        }
+    }
+
+    fn active_core(&self) -> &dyn M68kCore {
+        match self.active {
+            CpuCoreKind::InHouse => self.in_house.as_ref(),
+            CpuCoreKind::Compat => match self.compat.as_deref() {
+                Some(core) => core,
+                None => unreachable!("compat core must exist when selected"),
+            },
+        }
+    }
+}
+
 /// TI-89 emulator backend implementing [`EmulationBackend`].
 pub struct ModelBackend {
     model: CalculatorModel,
     pub(super) state: MachineState,
-    cpu: Box<dyn M68kCore>,
+    cpu_dispatch: CpuCoreDispatch,
     timing: EmulationTiming,
     cycle_accumulator: u64,
     snapshot_cache: SnapshotCache,
@@ -107,6 +183,38 @@ impl ModelBackend {
         Self::with_model_cpu_and_timing(CalculatorModel::Ti89, cpu, timing)
     }
 
+    /// Creates a backend with both in-house and compat CPU paths, selecting
+    /// the requested active implementation.
+    #[must_use]
+    pub fn with_model_dual_cpu_and_timing(
+        model: CalculatorModel,
+        in_house_cpu: Box<dyn M68kCore>,
+        compat_cpu: Box<dyn M68kCore>,
+        active_cpu: CpuCoreKind,
+        timing: EmulationTiming,
+    ) -> Self {
+        let spec = model.spec();
+        let row_stride_bytes = (spec.display_width.saturating_add(7) / 8) as u16;
+        Self {
+            model,
+            state: MachineState::new(
+                model,
+                spec.display_width,
+                spec.display_height,
+                row_stride_bytes,
+            ),
+            cpu_dispatch: CpuCoreDispatch::with_dual_path(in_house_cpu, compat_cpu, active_cpu),
+            timing,
+            cycle_accumulator: 0,
+            snapshot_cache: SnapshotCache::default(),
+            #[cfg(feature = "debugger")]
+            probe: None,
+            #[cfg(feature = "debugger")]
+            probe_sequence: 0,
+            debugger: DebuggerTransportState::default(),
+        }
+    }
+
     /// Creates a backend for any supported calculator model with a caller-provided CPU and timing.
     pub fn with_model_cpu_and_timing(
         model: CalculatorModel,
@@ -123,7 +231,7 @@ impl ModelBackend {
                 spec.display_height,
                 row_stride_bytes,
             ),
-            cpu,
+            cpu_dispatch: CpuCoreDispatch::new(cpu),
             timing,
             cycle_accumulator: 0,
             snapshot_cache: SnapshotCache::default(),
@@ -152,12 +260,31 @@ impl ModelBackend {
         &mut self,
         probe: Box<dyn M68kDebugProbe>,
     ) -> Result<(), BackendError> {
-        self.cpu.set_debug_probe(Some(probe))
+        self.cpu_dispatch
+            .active_core_mut()
+            .set_debug_probe(Some(probe))
     }
 
     /// Removes the currently configured low-level CPU debugger probe.
     pub fn clear_cpu_debug_probe(&mut self) -> Result<(), BackendError> {
-        self.cpu.set_debug_probe(None)
+        self.cpu_dispatch.active_core_mut().set_debug_probe(None)
+    }
+
+    /// Returns which CPU implementation path is currently active.
+    #[must_use]
+    pub fn active_cpu_core(&self) -> CpuCoreKind {
+        self.cpu_dispatch.active_kind()
+    }
+
+    /// Returns whether a compat CPU path is configured.
+    #[must_use]
+    pub fn has_compat_cpu_core(&self) -> bool {
+        self.cpu_dispatch.has_compat()
+    }
+
+    /// Selects the active CPU implementation path.
+    pub fn set_active_cpu_core(&mut self, core: CpuCoreKind) -> Result<(), BackendError> {
+        self.cpu_dispatch.set_active_kind(core)
     }
 
     #[cfg(feature = "debugger")]
@@ -256,7 +383,7 @@ impl ModelBackend {
 
     /// Returns a debugger snapshot of CPU registers.
     pub fn debugger_inspect_registers(&mut self) -> Result<M68kDebugRegisters, BackendError> {
-        let registers = self.cpu.debug_registers()?;
+        let registers = self.cpu_dispatch.active_core().debug_registers()?;
         #[cfg(feature = "debugger")]
         self.emit_probe_event(ProbeEvent::DebuggerRegisterInspect);
         Ok(registers)
@@ -311,32 +438,54 @@ impl ModelBackend {
         ))
     }
 
+    fn next_hw_update_window_cycles(&self) -> u64 {
+        let period = self.model.hw_update_period_cycles().max(1);
+        let offset = self.state.hw_update_cycle_accumulator % period;
+        let until_next = if offset == 0 { period } else { period - offset };
+        until_next.max(1)
+    }
+
     fn run_cpu_budget(&mut self, cycles: u64) -> Result<u64, BackendError> {
         let mut remaining = cycles;
         let mut executed = 0_u64;
 
         while remaining > 0 {
-            let chunk = remaining.min(i32::MAX as u64) as u32;
-            self.state
-                .schedule_model_interrupts(chunk, self.timing.cpu_clock_hz);
+            let window = self.next_hw_update_window_cycles();
+            let chunk_u64 = remaining.min(window).min(i32::MAX as u64);
+            let chunk = chunk_u64 as u32;
 
             if self.state.cpu_halted {
-                if self.state.should_wake_halted_cpu() {
+                self.state
+                    .schedule_model_interrupts(chunk, self.timing.cpu_clock_hz);
+
+                let interrupt_mask = self
+                    .cpu_dispatch
+                    .active_core()
+                    .debug_registers()
+                    .ok()
+                    .map(|registers| ((registers.sr >> 8) & 0x07) as u8);
+
+                if self.state.should_wake_halted_cpu(interrupt_mask) {
                     self.state.clear_cpu_halted();
-                } else {
-                    let consumed_u64 = u64::from(chunk).min(remaining);
-                    executed = executed.saturating_add(consumed_u64);
-                    remaining -= consumed_u64;
-                    continue;
                 }
+
+                let consumed_u64 = u64::from(chunk).min(remaining);
+                executed = executed.saturating_add(consumed_u64);
+                remaining -= consumed_u64;
+                continue;
             }
 
-            let consumed = self.cpu.execute_cycles(&mut self.state, chunk)?;
+            let consumed = self
+                .cpu_dispatch
+                .active_core_mut()
+                .execute_cycles(&mut self.state, chunk)?;
             if consumed == 0 {
                 return Err(BackendError::CpuExecutionStalled);
             }
 
             let consumed_u64 = u64::from(consumed).min(remaining);
+            self.state
+                .schedule_model_interrupts(consumed_u64 as u32, self.timing.cpu_clock_hz);
             executed = executed.saturating_add(consumed_u64);
             remaining -= consumed_u64;
         }
@@ -492,7 +641,7 @@ impl ModelBackend {
 
     fn encode_snapshot(&self) -> Result<Vec<u8>, BackendError> {
         let mut bytes = Vec::with_capacity(self.state.rom.len() + self.state.ram.len() + 256);
-        let cpu_state = self.cpu.save_state()?;
+        let cpu_state = self.cpu_dispatch.active_core().save_state()?;
 
         bytes.extend_from_slice(&SNAPSHOT_MAGIC);
         bytes.extend_from_slice(&SNAPSHOT_VERSION.to_be_bytes());
@@ -523,7 +672,7 @@ impl ModelBackend {
         bytes.extend_from_slice(&self.state.keyboard.pressed_columns_by_row);
         bytes.push(u8::from(self.state.keyboard.on_key_pressed));
 
-        bytes.push(self.state.interrupts.pending_autovector_level);
+        bytes.push(self.state.interrupts.pending_autovector_mask);
         bytes.extend_from_slice(&self.state.active_keys.bits().to_be_bytes());
         bytes.push(u8::from(self.state.display_dirty));
         bytes.push(u8::from(self.state.ti89_boot_window_remapped_to_rom));
@@ -580,7 +729,7 @@ impl ModelBackend {
         }
 
         let version = reader.read_u16()?;
-        if version != SNAPSHOT_VERSION {
+        if version != 1 && version != SNAPSHOT_VERSION {
             return Err(BackendError::SnapshotFormat("snapshot version mismatch"));
         }
 
@@ -609,7 +758,13 @@ impl ModelBackend {
             .copy_from_slice(reader.read_exact(10)?);
         self.state.keyboard.on_key_pressed = reader.read_u8()? != 0;
 
-        self.state.interrupts.pending_autovector_level = reader.read_u8()? & 0x07;
+        let serialized_pending_interrupts = reader.read_u8()?;
+        self.state.interrupts.pending_autovector_mask = if version >= 2 {
+            serialized_pending_interrupts & 0xfe
+        } else {
+            let level = serialized_pending_interrupts & 0x07;
+            if level == 0 { 0 } else { 1_u8 << level }
+        };
         self.state.active_keys = KeyMask::from_bits_retain(reader.read_u128()?);
         self.state.display_dirty = reader.read_u8()? != 0;
         self.state.ti89_boot_window_remapped_to_rom = reader.read_u8()? != 0;
@@ -678,7 +833,9 @@ impl ModelBackend {
                 .push_back(InputMessage::new(pressed, released, held, sequence));
         }
 
-        self.cpu.load_state(&cpu_state_bytes)?;
+        self.cpu_dispatch
+            .active_core_mut()
+            .load_state(&cpu_state_bytes)?;
 
         reader.finish()
     }
@@ -702,13 +859,15 @@ impl EmulationBackend for ModelBackend {
         self.state.lcd = LcdRegisters::new(self.state.memory_map);
         let stride = (self.state.display.geometry().width.saturating_add(7) / 8) as u16;
         self.state.lcd.row_stride_bytes = stride;
+        if !matches!(self.model, CalculatorModel::Ti92) {
+            self.state.lcd.framebuffer_address = self.state.memory_map.ram_base + 0x0000_4c00;
+        }
         self.state.programmable_timer = ProgrammableTimer::new();
         self.state.keyboard = KeyboardRegisters::new();
         self.state.interrupts = InterruptRegisters::new();
         self.state.active_keys = KeyMask::empty();
         self.state.display_dirty = false;
-        let reset_vector_overlay_enabled =
-            matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti);
+        let reset_vector_overlay_enabled = true;
         self.state.ti89_boot_window_remapped_to_rom = reset_vector_overlay_enabled;
         self.state.model_interrupt_cycle_accumulator = 0;
         self.state.model_interrupt_control = ModelInterruptControl::new(
@@ -730,10 +889,12 @@ impl EmulationBackend for ModelBackend {
         self.state.flash_write_phase = 0x50;
         self.state.flash_write_ready = 0;
         self.state.flash_ret_or = 0;
+        self.state.io1_ports = [0; 0x20];
+        self.state.io1_ports[0x0d] = 0x40;
         self.cycle_accumulator = 0;
         self.debugger.paused = false;
         self.debugger.pending_single_step_budget = None;
-        self.cpu.reset(&mut self.state)?;
+        self.cpu_dispatch.active_core_mut().reset(&mut self.state)?;
         if reset_vector_overlay_enabled {
             self.state.ti89_boot_window_remapped_to_rom = false;
         }
@@ -806,7 +967,7 @@ impl EmulationBackend for ModelBackend {
             self.emit_watchpoint_hits(&watch_before)
         };
 
-        let breakpoint_hit = match self.cpu.debug_registers() {
+        let breakpoint_hit = match self.cpu_dispatch.active_core().debug_registers() {
             Ok(registers) => self.debugger.breakpoints.contains(&registers.pc),
             Err(_) => false,
         };

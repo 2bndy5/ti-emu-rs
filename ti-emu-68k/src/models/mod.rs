@@ -8,9 +8,12 @@ mod backend;
 mod debugger;
 
 #[cfg(test)]
+mod test_fixtures;
+
+#[cfg(test)]
 mod tests;
 
-pub use backend::{EmulationBackend, FrameExecution, LcdRegisters, ModelBackend};
+pub use backend::{CpuCoreKind, EmulationBackend, FrameExecution, LcdRegisters, ModelBackend};
 
 /// Supported calculator models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,6 +26,9 @@ pub enum CalculatorModel {
 
     /// TI-92 family model.
     Ti92,
+
+    /// TI-92 Plus family model.
+    Ti92Plus,
 
     /// TI-V200 family model.
     TiV200,
@@ -45,6 +51,15 @@ pub struct ModelSpec {
 }
 
 impl CalculatorModel {
+    /// TiEmu HW1 hardware update period in CPU cycles.
+    pub const TIEMU_HW1_UPDATE_PERIOD_CYCLES: u64 = 427;
+
+    /// TiEmu HW2/HW3 hardware update period in CPU cycles.
+    pub const TIEMU_HW2_UPDATE_PERIOD_CYCLES: u64 = 732;
+
+    /// TiEmu HW4 hardware update period in CPU cycles.
+    pub const TIEMU_HW4_UPDATE_PERIOD_CYCLES: u64 = 977;
+
     /// Returns static characteristics for this model.
     #[must_use]
     pub const fn spec(self) -> ModelSpec {
@@ -61,7 +76,7 @@ impl CalculatorModel {
                 keyboard_rows: 10,
                 keyboard_columns: 8,
             },
-            Self::Ti92 | Self::TiV200 => ModelSpec {
+            Self::Ti92 | Self::Ti92Plus | Self::TiV200 => ModelSpec {
                 display_width: 240,
                 display_height: 128,
                 keyboard_rows: 10,
@@ -75,9 +90,11 @@ impl CalculatorModel {
     pub const fn hw_update_period_cycles(self) -> u64 {
         match self {
             // TI-92 is the only currently supported HW1-family model.
-            Self::Ti92 => 427,
-            // TI-89, TI-89 Titanium (HW3), and V200 use the HW2 cadence in TiEmu.
-            Self::Ti89 | Self::Ti89Ti | Self::TiV200 => 732,
+            Self::Ti92 => Self::TIEMU_HW1_UPDATE_PERIOD_CYCLES,
+            // TI-89, TI-89 Titanium (HW3), TI-92+, and V200 use HW2 cadence.
+            Self::Ti89 | Self::Ti89Ti | Self::Ti92Plus | Self::TiV200 => {
+                Self::TIEMU_HW2_UPDATE_PERIOD_CYCLES
+            }
         }
     }
 }

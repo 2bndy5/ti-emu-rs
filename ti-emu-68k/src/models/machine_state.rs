@@ -16,20 +16,23 @@ use crate::{
 };
 
 const TI89_BOOT_WINDOW_END: u32 = 0x0020_0000;
-const TI89_BOOT_WINDOW_REMAP_OFFSET: u32 = 0x04;
 const CPU_HALT_PORT_OFFSET: u32 = 0x05;
 const TI89_IO1_BASE: u32 = 0x0060_0000;
 const TI89_IO1_END: u32 = 0x006f_ffff;
 const TI89_IO2_BASE: u32 = 0x0070_0000;
-const TI89_IO2_END: u32 = 0x007f_ffff;
-const TI89_FAMILY_IO_MASK: usize = 0xff;
-const TIEMU_UNUSED_SPACE_BASE: u32 = 0x0080_0000;
+const TI89_FAMILY_IO1_MASK: usize = 0x1f;
+const TI89_IO2_SIZE: u32 = 0x20;
+const TI89TI_IO2_SIZE: u32 = 0x100;
 const TIEMU_UNUSED_READ_VALUE: u8 = 0x14;
+const IO1_PORT_BLOCK_SIZE: usize = 0x20;
+const TIEMU_HW2_LCD_START_ADDRESS: u32 = 0x0000_4c00;
 const TIMER_CONTROL_MASTER_DISABLE: u8 = 0x80;
 const TIMER_CONTROL_AI3_ENABLE: u8 = 0x04;
 const TIMER_CONTROL_TIMER_INCREMENT_ENABLE: u8 = 0x08;
 const TIMER_CONTROL_OSC2_ENABLE: u8 = 0x02;
 const TIMER_CONTROL_LCD_DMA_ENABLE: u8 = 0x01;
+// TiEmu C reference (hw.c): timer_masks[4] = {0, 15, 127, 8191}.
+const TIEMU_TIMER_PRESCALER_MASKS: [u32; 4] = [0, 15, 127, 8191];
 const FLASH_CMD_CLEAR_STATUS: u8 = 0x50;
 const FLASH_CMD_PROGRAM_SETUP_CONFIRM: u8 = 0x10;
 const FLASH_CMD_BLOCK_ERASE_SETUP: u8 = 0x20;
@@ -79,6 +82,7 @@ pub(super) struct MachineState {
     pub(super) flash_write_phase: u8,
     pub(super) flash_write_ready: u8,
     pub(super) flash_ret_or: u8,
+    pub(super) io1_ports: [u8; IO1_PORT_BLOCK_SIZE],
     ti89_family_io1: [u8; 256],
     ti89_family_io2: [u8; 256],
 }
@@ -96,6 +100,9 @@ impl MachineState {
 
         let mut lcd = LcdRegisters::new(memory_map);
         lcd.row_stride_bytes = row_stride_bytes;
+        if !matches!(model, CalculatorModel::Ti92) {
+            lcd.framebuffer_address = memory_map.ram_base + TIEMU_HW2_LCD_START_ADDRESS;
+        }
 
         Self {
             model,
@@ -131,13 +138,72 @@ impl MachineState {
             flash_write_phase: FLASH_CMD_CLEAR_STATUS,
             flash_write_ready: 0,
             flash_ret_or: 0,
+            io1_ports: {
+                let mut ports = [0; IO1_PORT_BLOCK_SIZE];
+                // TiEmu initializes DBUS status with TX empty bit set.
+                ports[0x0d] = 0x40;
+                ports
+            },
             ti89_family_io1: [0; 256],
             ti89_family_io2: [0; 256],
         }
     }
 
+    const fn io1_port_bit_set(&self, offset: usize, bit: u8) -> bool {
+        (self.io1_ports[offset] & (1_u8 << bit)) != 0
+    }
+
+    const fn low_memory_write_protection_enabled(&self) -> bool {
+        // TiEmu: IO1 port 0x01 bit 2 enables vector-table write protection signaling.
+        // In the current register map, port 0x01 shares storage with LCD contrast.
+        (self.lcd.contrast & 0x04) != 0
+    }
+
+    fn should_signal_vector_write_protection(&self, address: u32) -> bool {
+        address < 0x0000_0120 && self.low_memory_write_protection_enabled()
+    }
+
+    fn read_io1_port(&self, address: u32) -> Option<u8> {
+        let offset = address.checked_sub(self.memory_map.lcd_register_base)? as usize;
+        if offset >= IO1_PORT_BLOCK_SIZE {
+            return None;
+        }
+
+        Some(self.io1_ports[offset])
+    }
+
+    fn write_io1_port(&mut self, address: u32, value: u8) -> bool {
+        let Some(offset) = address.checked_sub(self.memory_map.lcd_register_base) else {
+            return false;
+        };
+        if (offset as usize) >= IO1_PORT_BLOCK_SIZE {
+            return false;
+        }
+
+        let index = offset as usize;
+        match index {
+            0x0c => {
+                self.io1_ports[index] = value;
+                // TiEmu: when link disable and direct-access are set, reset DBUS status.
+                if self.io1_port_bit_set(0x0c, 6) && self.io1_port_bit_set(0x0c, 5) {
+                    self.io1_ports[0x0d] = 0x40;
+                }
+            }
+            0x0f => {
+                self.io1_ports[index] = value;
+                // Writing TX buffer makes it non-empty (clear STX-empty flag).
+                self.io1_ports[0x0d] &= !(1_u8 << 6);
+            }
+            _ => {
+                self.io1_ports[index] = value;
+            }
+        }
+
+        true
+    }
+
     const fn keyboard_interrupts_supported(&self) -> bool {
-        matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti)
+        true
     }
 
     const fn titanium_io3_supported(&self) -> bool {
@@ -284,12 +350,7 @@ impl MachineState {
     }
 
     const fn timer_prescaler_mask(&self) -> u32 {
-        match self.timer_prescaler_bits() {
-            0 => 0,
-            1 => 15,
-            2 => 127,
-            _ => 8191,
-        }
+        TIEMU_TIMER_PRESCALER_MASKS[self.timer_prescaler_bits() as usize]
     }
 
     const fn osc2_enabled(&self) -> bool {
@@ -307,7 +368,10 @@ impl MachineState {
     const fn flash_supported(&self) -> bool {
         matches!(
             self.model,
-            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti | CalculatorModel::TiV200
+            CalculatorModel::Ti89
+                | CalculatorModel::Ti89Ti
+                | CalculatorModel::Ti92Plus
+                | CalculatorModel::TiV200
         )
     }
 
@@ -394,13 +458,20 @@ impl MachineState {
             return None;
         }
 
+        // TiEmu mem89/mem89tm: IO1 is ghosted across 0x600000-0x6fffff with 32-byte aliasing.
         if (TI89_IO1_BASE..=TI89_IO1_END).contains(&address) {
-            let index = (address as usize) & TI89_FAMILY_IO_MASK;
+            let index = (address as usize) & TI89_FAMILY_IO1_MASK;
             return Some(self.ti89_family_io1[index]);
         }
 
-        if (TI89_IO2_BASE..=TI89_IO2_END).contains(&address) {
-            let index = (address as usize) & TI89_FAMILY_IO_MASK;
+        // TiEmu: IO2 is non-ghosted and model-sized.
+        let io2_size = match self.model {
+            CalculatorModel::Ti89 => TI89_IO2_SIZE,
+            CalculatorModel::Ti89Ti => TI89TI_IO2_SIZE,
+            CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => 0,
+        };
+        if (TI89_IO2_BASE..TI89_IO2_BASE.saturating_add(io2_size)).contains(&address) {
+            let index = (address - TI89_IO2_BASE) as usize;
             return Some(self.ti89_family_io2[index]);
         }
 
@@ -412,14 +483,21 @@ impl MachineState {
             return false;
         }
 
+        // TiEmu mem89/mem89tm: IO1 is ghosted across 0x600000-0x6fffff with 32-byte aliasing.
         if (TI89_IO1_BASE..=TI89_IO1_END).contains(&address) {
-            let index = (address as usize) & TI89_FAMILY_IO_MASK;
+            let index = (address as usize) & TI89_FAMILY_IO1_MASK;
             self.ti89_family_io1[index] = value;
             return true;
         }
 
-        if (TI89_IO2_BASE..=TI89_IO2_END).contains(&address) {
-            let index = (address as usize) & TI89_FAMILY_IO_MASK;
+        // TiEmu: IO2 is non-ghosted and model-sized.
+        let io2_size = match self.model {
+            CalculatorModel::Ti89 => TI89_IO2_SIZE,
+            CalculatorModel::Ti89Ti => TI89TI_IO2_SIZE,
+            CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => 0,
+        };
+        if (TI89_IO2_BASE..TI89_IO2_BASE.saturating_add(io2_size)).contains(&address) {
+            let index = (address - TI89_IO2_BASE) as usize;
             self.ti89_family_io2[index] = value;
             return true;
         }
@@ -444,14 +522,16 @@ impl MachineState {
 
     fn read_model_lcd_alias(&self, offset: u32) -> Option<u8> {
         match self.model {
-            CalculatorModel::Ti92 | CalculatorModel::TiV200 => self.lcd.read_ti92_alias(offset),
+            CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
+                self.lcd.read_ti92_alias(offset)
+            }
             CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => None,
         }
     }
 
     fn write_model_lcd_alias(&mut self, offset: u32, value: u8) -> bool {
         match self.model {
-            CalculatorModel::Ti92 | CalculatorModel::TiV200 => {
+            CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
                 self.lcd.write_ti92_alias(offset, value)
             }
             CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => false,
@@ -468,6 +548,16 @@ impl MachineState {
         self.model.hw_update_period_cycles()
     }
 
+    const fn hw2_family_ai3_gate(&self) -> bool {
+        matches!(
+            self.model,
+            CalculatorModel::Ti89
+                | CalculatorModel::Ti89Ti
+                | CalculatorModel::Ti92Plus
+                | CalculatorModel::TiV200
+        )
+    }
+
     fn read_programmable_timer_port(&self, address: u32) -> Option<u8> {
         let offset = address.checked_sub(self.memory_map.lcd_register_base)?;
 
@@ -476,23 +566,6 @@ impl MachineState {
         }
 
         self.programmable_timer.read(offset)
-    }
-
-    fn write_ti89_boot_window_remap_port(&mut self, address: u32, value: u8) -> bool {
-        if !matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti) {
-            return false;
-        }
-
-        let Some(offset) = address.checked_sub(self.memory_map.lcd_register_base) else {
-            return false;
-        };
-
-        if offset != TI89_BOOT_WINDOW_REMAP_OFFSET {
-            return false;
-        }
-
-        self.ti89_boot_window_remapped_to_rom = (value & 0x08) != 0;
-        true
     }
 
     fn write_cpu_halt_port(&mut self, address: u32) -> bool {
@@ -509,13 +582,32 @@ impl MachineState {
         true
     }
 
-    pub(super) fn should_wake_halted_cpu(&self) -> bool {
-        if self.keyboard_ai2_pending || self.keyboard_ai6_pending {
+    pub(super) fn should_wake_halted_cpu(&self, cpu_interrupt_mask: Option<u8>) -> bool {
+        // ON/AI6 should always wake a halted CPU regardless of SR mask.
+        if self.keyboard_ai6_pending {
             return true;
         }
 
-        let pending = self.interrupts.pending_autovector_level;
-        (1..=6).contains(&pending)
+        let effective_mask = cpu_interrupt_mask.unwrap_or(0);
+
+        // Non-ON keyboard IRQ is AI2 and follows normal interrupt mask semantics.
+        if self.keyboard_ai2_pending || self.keyboard_ai6_pending {
+            return 2 > effective_mask;
+        }
+
+        let pending = self.interrupts.highest_pending_autovector_level();
+        if pending == 0 {
+            return false;
+        }
+
+        // AI1..AI5 wake only when not masked; retain legacy wake behavior for
+        // cores that do not expose SR mask by treating mask as 0.
+        if pending <= 5 {
+            return pending > effective_mask;
+        }
+
+        // Level 6 from register-backed sources follows normal IRQ mask behavior.
+        pending > effective_mask
     }
 
     pub(super) fn clear_cpu_halted(&mut self) {
@@ -584,21 +676,25 @@ impl MachineState {
     }
 
     fn read_ti89_boot_window_byte(&self, address: u32) -> Option<u8> {
-        if !matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti) {
+        if address >= TI89_BOOT_WINDOW_END {
             return None;
         }
 
-        if address < TI89_BOOT_WINDOW_END {
-            if self.ti89_boot_window_remapped_to_rom {
-                let index = (address as usize) % self.rom.len();
-                return Some(self.read_flash_rom_index(index));
-            }
-
-            let index = self.resolve_ti89_family_ram_index(address)?;
-            return self.ram.get(index).copied();
+        if self.ti89_boot_window_remapped_to_rom {
+            let index = (address as usize) % self.rom.len();
+            return Some(self.read_flash_rom_index(index));
         }
 
-        None
+        match self.model {
+            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => {
+                let index = self.resolve_ti89_family_ram_index(address)?;
+                self.ram.get(index).copied()
+            }
+            CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
+                let index = self.resolve_ram_index(address)?;
+                self.ram.get(index).copied()
+            }
+        }
     }
 
     fn write_ti89_boot_window_byte(
@@ -606,27 +702,38 @@ impl MachineState {
         address: u32,
         value: u8,
     ) -> Option<Result<(), BackendError>> {
-        if !matches!(self.model, CalculatorModel::Ti89 | CalculatorModel::Ti89Ti) {
+        if address >= TI89_BOOT_WINDOW_END {
             return None;
         }
 
-        if address < TI89_BOOT_WINDOW_END {
-            if self.ti89_boot_window_remapped_to_rom {
-                if !self.flash_supported() {
-                    return Some(Err(BackendError::ReadOnlyRegion(address)));
-                }
-
+        if self.ti89_boot_window_remapped_to_rom {
+            if matches!(self.model, CalculatorModel::Ti92) {
                 let index = (address as usize) % self.rom.len();
-                self.write_flash_rom_index(index, value);
+                self.rom[index] = value;
                 return Some(Ok(()));
             }
 
-            let index = self.resolve_ti89_family_ram_index(address)?;
-            self.write_ram_index(index, value);
+            if !self.flash_supported() {
+                return Some(Err(BackendError::ReadOnlyRegion(address)));
+            }
+
+            let index = (address as usize) % self.rom.len();
+            self.write_flash_rom_index(index, value);
             return Some(Ok(()));
         }
 
-        None
+        match self.model {
+            CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => {
+                let index = self.resolve_ti89_family_ram_index(address)?;
+                self.write_ram_index(index, value);
+                Some(Ok(()))
+            }
+            CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
+                let index = self.resolve_ram_index(address)?;
+                self.write_ram_index(index, value);
+                Some(Ok(()))
+            }
+        }
     }
 
     fn resolve_ti89_family_ram_index(&self, address: u32) -> Option<usize> {
@@ -666,17 +773,31 @@ impl MachineState {
 
     fn resolve_ram_index(&self, address: u32) -> Option<usize> {
         match self.model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti92 | CalculatorModel::TiV200 => {
+            CalculatorModel::Ti89 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
                 self.resolve_ti89_family_ram_index(address)
             }
+            CalculatorModel::Ti92 => self
+                .memory_map
+                .region_for(address)
+                .eq(&MemoryRegion::Ram)
+                .then_some((address as usize) % self.ram.len()),
             CalculatorModel::Ti89Ti => self.resolve_ti89t_ram_index(address),
         }
     }
 
     fn resolve_rom_index(&self, address: u32) -> Option<usize> {
         match self.model {
-            CalculatorModel::Ti89 | CalculatorModel::Ti92 | CalculatorModel::TiV200 => {
+            CalculatorModel::Ti89 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
                 self.resolve_ti89_family_rom_index(address)
+            }
+            CalculatorModel::Ti92 => {
+                if !(self.memory_map.rom_base..self.memory_map.rom_base + self.memory_map.rom_size)
+                    .contains(&address)
+                {
+                    return None;
+                }
+
+                Some((address - self.memory_map.rom_base) as usize)
             }
             CalculatorModel::Ti89Ti => self.resolve_ti89t_rom_index(address),
         }
@@ -699,8 +820,7 @@ impl MachineState {
     }
 
     fn queue_autovector_interrupt(&mut self, level: u8) {
-        self.interrupts.pending_autovector_level =
-            self.interrupts.pending_autovector_level.max(level & 0x07);
+        self.interrupts.queue_pending_autovector_level(level);
     }
 
     fn read_model_interrupt_control_port(&self, address: u32) -> Option<u8> {
@@ -728,7 +848,7 @@ impl MachineState {
             self.model_interrupt_control.write_control(value);
             self.model_interrupt_cycle_accumulator = 0;
             if !self.model_interrupt_control.periodic_enabled() {
-                self.interrupts.pending_autovector_level = 0;
+                self.interrupts.clear_pending_autovector_levels();
             }
             return true;
         }
@@ -769,7 +889,7 @@ impl MachineState {
                 self.queue_autovector_interrupt(1);
             }
 
-            if osc2_enabled
+            if (osc2_enabled || self.hw2_family_ai3_gate())
                 && ai3_enabled
                 && !timer_interrupts_master_disabled
                 && (self.hw_update_counter & 16383) == 0
@@ -789,6 +909,19 @@ impl MachineState {
 
             if (self.hw_update_counter & 127) == 0 {
                 self.poll_keyboard_interrupts();
+            }
+
+            // TiEmu AI4: DBUS-triggered interrupt based on IO1 0x0c enable bits
+            // and IO1 0x0d status bits when link is enabled.
+            let link_disabled = self.io1_port_bit_set(0x0c, 6);
+            if !link_disabled {
+                let ai4_error = self.io1_port_bit_set(0x0c, 3) && self.io1_port_bit_set(0x0d, 7);
+                let ai4_activity = self.io1_port_bit_set(0x0c, 2) && self.io1_port_bit_set(0x0d, 3);
+                let ai4_tx_empty = self.io1_port_bit_set(0x0c, 1) && self.io1_port_bit_set(0x0d, 6);
+                let ai4_rx_full = self.io1_port_bit_set(0x0c, 0) && self.io1_port_bit_set(0x0d, 5);
+                if ai4_error || ai4_activity || ai4_tx_empty || ai4_rx_full {
+                    self.queue_autovector_interrupt(4);
+                }
             }
         }
     }
@@ -844,6 +977,7 @@ impl MachineState {
                 self.lcd
                     .read(offset, self.memory_map)
                     .or_else(|| self.read_model_lcd_alias(offset))
+                    .or_else(|| self.read_io1_port(address))
                     .or_else(|| self.read_ti89_family_io_fallback(address))
                     .ok_or(BackendError::AddressOutOfRange(address))
             }
@@ -874,13 +1008,14 @@ impl MachineState {
     pub fn write_byte(&mut self, address: u32, value: u8) -> Result<(), BackendError> {
         let address = address & 0x00ff_ffff;
 
+        if self.should_signal_vector_write_protection(address) {
+            self.queue_autovector_interrupt(7);
+        }
+
         if self.write_model_interrupt_control_port(address, value) {
             return Ok(());
         }
         if self.write_cpu_halt_port(address) {
-            return Ok(());
-        }
-        if self.write_ti89_boot_window_remap_port(address, value) {
             return Ok(());
         }
         if self.write_programmable_timer_port(address, value) {
@@ -892,14 +1027,18 @@ impl MachineState {
 
         match self.memory_map.region_for(address) {
             MemoryRegion::Rom => {
-                if !self.flash_supported() {
+                if !self.flash_supported() && !matches!(self.model, CalculatorModel::Ti92) {
                     return Err(BackendError::ReadOnlyRegion(address));
                 }
 
                 let index = self
                     .resolve_rom_index(address)
                     .ok_or(BackendError::AddressOutOfRange(address))?;
-                self.write_flash_rom_index(index, value);
+                if matches!(self.model, CalculatorModel::Ti92) {
+                    self.rom[index] = value;
+                } else {
+                    self.write_flash_rom_index(index, value);
+                }
                 Ok(())
             }
             MemoryRegion::Ram => {
@@ -915,6 +1054,7 @@ impl MachineState {
                 let previous_lcd = self.lcd;
                 if !self.lcd.write(offset, value, self.memory_map)
                     && !self.write_model_lcd_alias(offset, value)
+                    && !self.write_io1_port(address, value)
                     && !self.write_ti89_family_io_fallback(address, value)
                 {
                     return Err(BackendError::AddressOutOfRange(address));
@@ -1010,9 +1150,7 @@ impl M68kBus for MachineState {
     fn read8(&mut self, address: u32) -> Result<u8, BackendError> {
         match self.read_byte(address) {
             Ok(value) => Ok(value),
-            Err(BackendError::AddressOutOfRange(addr)) if addr >= TIEMU_UNUSED_SPACE_BASE => {
-                Ok(TIEMU_UNUSED_READ_VALUE)
-            }
+            Err(BackendError::AddressOutOfRange(_)) => Ok(TIEMU_UNUSED_READ_VALUE),
             Err(error) => Err(error),
         }
     }
@@ -1020,13 +1158,13 @@ impl M68kBus for MachineState {
     fn write8(&mut self, address: u32, value: u8) -> Result<(), BackendError> {
         match self.write_byte(address, value) {
             Ok(()) => Ok(()),
-            Err(BackendError::AddressOutOfRange(addr)) if addr >= TIEMU_UNUSED_SPACE_BASE => Ok(()),
+            Err(BackendError::AddressOutOfRange(_)) => Ok(()),
             Err(error) => Err(error),
         }
     }
 
     fn take_autovector_interrupt(&mut self) -> Option<u8> {
-        let register_level = self.interrupts.pending_autovector_level;
+        let register_level = self.interrupts.highest_pending_autovector_level();
         let keyboard_level = if self.keyboard_ai6_pending {
             6
         } else if self.keyboard_ai2_pending {

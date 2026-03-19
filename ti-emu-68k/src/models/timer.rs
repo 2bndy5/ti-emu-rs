@@ -100,7 +100,7 @@ mod tests {
 
     use super::super::machine_state::LCD_PIXEL_ON;
 
-    const HW2_UPDATE_TICK_CYCLES: u64 = 732;
+    const HW2_UPDATE_TICK_CYCLES: u64 = CalculatorModel::TIEMU_HW2_UPDATE_PERIOD_CYCLES;
 
     #[test]
     fn programmable_timer_port_exposes_current_value_on_low_byte() {
@@ -140,7 +140,10 @@ mod tests {
         backend.write_byte(base + 0x17, 0x00).unwrap();
 
         let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
-        assert_eq!(backend.state.interrupts.pending_autovector_level, 5);
+        assert_eq!(
+            backend.state.interrupts.highest_pending_autovector_level(),
+            5
+        );
         assert_eq!(backend.state.take_autovector_interrupt(), Some(5));
 
         let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
@@ -223,7 +226,10 @@ mod tests {
         let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
 
         assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x00);
-        assert_eq!(backend.state.interrupts.pending_autovector_level, 0);
+        assert_eq!(
+            backend.state.interrupts.highest_pending_autovector_level(),
+            0
+        );
         assert_eq!(backend.state.take_autovector_interrupt(), None);
     }
 
@@ -240,6 +246,53 @@ mod tests {
 
         let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
         assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+    }
+
+    #[test]
+    fn model_hw_update_period_constants_match_tiemu_reference() {
+        assert_eq!(CalculatorModel::TIEMU_HW1_UPDATE_PERIOD_CYCLES, 427);
+        assert_eq!(CalculatorModel::TIEMU_HW2_UPDATE_PERIOD_CYCLES, 732);
+        assert_eq!(CalculatorModel::TIEMU_HW4_UPDATE_PERIOD_CYCLES, 977);
+
+        assert_eq!(CalculatorModel::Ti92.hw_update_period_cycles(), 427);
+        assert_eq!(CalculatorModel::Ti92Plus.hw_update_period_cycles(), 732);
+        assert_eq!(CalculatorModel::Ti89.hw_update_period_cycles(), 732);
+        assert_eq!(CalculatorModel::Ti89Ti.hw_update_period_cycles(), 732);
+        assert_eq!(CalculatorModel::TiV200.hw_update_period_cycles(), 732);
+    }
+
+    #[test]
+    fn timer_prescaler_modes_follow_tiemu_masks() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let cases = [
+            (0x0a_u8, 0_u32),
+            (0x1a_u8, 15_u32),
+            (0x2a_u8, 127_u32),
+            (0x3a_u8, 8191_u32),
+        ];
+
+        for (timer_control, mask) in cases {
+            let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+            backend.write_byte(base + 0x15, timer_control).unwrap();
+
+            if mask == 0 {
+                backend.write_byte(base + 0x17, 0x5a).unwrap();
+                backend.state.hw_update_counter = 123;
+                let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+                assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+                continue;
+            }
+
+            backend.write_byte(base + 0x17, 0x5a).unwrap();
+            backend.state.hw_update_counter = mask - 1;
+            let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+            assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5a);
+
+            backend.write_byte(base + 0x17, 0x5a).unwrap();
+            backend.state.hw_update_counter = mask;
+            let _ = backend.step_cycles(HW2_UPDATE_TICK_CYCLES).unwrap();
+            assert_eq!(backend.read_byte(base + 0x17).unwrap(), 0x5b);
+        }
     }
 
     #[test]
@@ -281,6 +334,41 @@ mod tests {
     }
 
     #[test]
+    fn ai3_on_hw2_family_does_not_require_osc2_bit() {
+        let base = TiMemoryMap::DEFAULT.lcd_register_base;
+        let mut backend = ModelBackend::with_cpu(Box::new(NullM68kCore));
+
+        backend.state.hw_update_counter = 16_383;
+        backend.write_byte(base + 0x15, 0x04).unwrap();
+        let _ = backend.step_cycles(732).unwrap();
+
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(3));
+    }
+
+    #[test]
+    fn ai3_on_ti92_hw1_still_requires_osc2_bit() {
+        let base = TiMemoryMap::for_model(CalculatorModel::Ti92).lcd_register_base;
+        let mut backend = ModelBackend::with_model_cpu_and_timing(
+            CalculatorModel::Ti92,
+            Box::new(NullM68kCore),
+            EmulationTiming {
+                cpu_clock_hz: 10_000_000,
+                lcd_refresh_hz: 70,
+            },
+        );
+
+        backend.state.hw_update_counter = 16_383;
+        backend.write_byte(base + 0x15, 0x04).unwrap();
+        let _ = backend.step_cycles(427).unwrap();
+        assert_ne!(backend.state.take_autovector_interrupt(), Some(3));
+
+        backend.state.hw_update_counter = 16_383;
+        backend.write_byte(base + 0x15, 0x06).unwrap();
+        let _ = backend.step_cycles(427).unwrap();
+        assert_eq!(backend.state.take_autovector_interrupt(), Some(3));
+    }
+
+    #[test]
     fn timer_control_bit0_blanks_display_when_lcd_dma_is_disabled() {
         let mut backend = ModelBackend::with_cpu_and_timing(
             Box::new(NullM68kCore),
@@ -290,7 +378,7 @@ mod tests {
             },
         );
         let base = backend.memory_map().lcd_register_base;
-        let vram = backend.memory_map().ram_base;
+        let vram = backend.lcd_registers().framebuffer_address;
 
         backend.write_byte(base + 0x15, 0x01).unwrap();
         backend.write_byte(vram, 0b1000_0000).unwrap();

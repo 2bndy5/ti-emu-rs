@@ -6,7 +6,7 @@ use crate::{BackendError, EmulationBackend, M68kBus, M68kCore, Ti89Backend};
 
 struct TestBus {
     memory: Vec<u8>,
-    pending_interrupt: Option<u8>,
+    pending_interrupt_mask: u8,
 }
 
 impl TestBus {
@@ -21,8 +21,29 @@ impl TestBus {
         }
         Self {
             memory,
-            pending_interrupt,
+            pending_interrupt_mask: pending_interrupt
+                .map(|level| 1_u8 << (level & 0x07))
+                .unwrap_or(0),
         }
+    }
+
+    fn queue_pending_interrupt(&mut self, level: u8) {
+        let level = level & 0x07;
+        if level == 0 {
+            return;
+        }
+        self.pending_interrupt_mask |= 1_u8 << level;
+    }
+
+    fn highest_pending_interrupt_level(&self) -> Option<u8> {
+        let mut level = 7;
+        while level > 0 {
+            if (self.pending_interrupt_mask & (1_u8 << level)) != 0 {
+                return Some(level);
+            }
+            level -= 1;
+        }
+        None
     }
 
     fn read_be_u16(&self, address: u32) -> u16 {
@@ -56,11 +77,13 @@ impl M68kBus for TestBus {
     }
 
     fn take_autovector_interrupt(&mut self) -> Option<u8> {
-        self.pending_interrupt.take()
+        let level = self.highest_pending_interrupt_level()?;
+        self.pending_interrupt_mask &= !(1_u8 << level);
+        Some(level)
     }
 
     fn requeue_autovector_interrupt(&mut self, level: u8) {
-        self.pending_interrupt = Some(self.pending_interrupt.unwrap_or(0).max(level & 0x07));
+        self.queue_pending_interrupt(level);
     }
 }
 
@@ -88,7 +111,9 @@ fn run_trace_in_house(
 
     let mut consumed = Vec::with_capacity(steps.len());
     for (index, budget) in steps.iter().enumerate() {
-        bus.pending_interrupt = pending_interrupts_per_step.get(index).copied().flatten();
+        if let Some(level) = pending_interrupts_per_step.get(index).copied().flatten() {
+            bus.queue_pending_interrupt(level);
+        }
         let step_cycles = core
             .execute_cycles(&mut bus, *budget)
             .expect("execute succeeds");
@@ -656,6 +681,125 @@ fn cycle_accounting_interrupt_entry_matches_constant() {
         .expect("execute succeeds");
 
     assert_eq!(consumed, INTERRUPT_ENTRY_CYCLES);
+}
+
+#[test]
+fn masked_interrupt_is_requeued_until_sr_mask_allows_service() {
+    let mut bus = TestBus::with_program_and_interrupt(
+        &[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            (0x6c, 0x00),
+            (0x6d, 0x00),
+            (0x6e, 0x01),
+            (0x6f, 0x20),
+            (0x100, 0x4e),
+            (0x101, 0x71),
+            (0x120, 0x4e),
+            (0x121, 0x71),
+        ],
+        Some(3),
+    );
+    let mut core = M68k::new();
+
+    core.reset(&mut bus).expect("reset succeeds");
+    let mut snapshot = core.save_state().expect("save state succeeds");
+    // Supervisor on, interrupt mask=3 so level 3 remains masked.
+    set_snapshot_sr(&mut snapshot, 0x2300);
+    core.load_state(&snapshot).expect("load state succeeds");
+
+    let first = core.execute_cycles(&mut bus, NOP_CYCLES).expect("execute succeeds");
+    assert_eq!(first, NOP_CYCLES);
+    assert_eq!(bus.highest_pending_interrupt_level(), Some(3));
+
+    let mut unmasked_snapshot = core.save_state().expect("save state succeeds");
+    set_snapshot_sr(&mut unmasked_snapshot, 0x2000);
+    core.load_state(&unmasked_snapshot)
+        .expect("load state succeeds");
+
+    let second = core
+        .execute_cycles(&mut bus, INTERRUPT_ENTRY_CYCLES)
+        .expect("execute succeeds");
+    assert_eq!(second, INTERRUPT_ENTRY_CYCLES);
+    assert_eq!(bus.highest_pending_interrupt_level(), None);
+}
+
+#[test]
+fn interrupt_mask_services_unmasked_levels_in_priority_order() {
+    let mut bus = TestBus::with_program(
+        &[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // Level 6 autovector target
+            (0x78, 0x00),
+            (0x79, 0x00),
+            (0x7a, 0x01),
+            (0x7b, 0x20),
+            // Level 4 autovector target
+            (0x70, 0x00),
+            (0x71, 0x00),
+            (0x72, 0x01),
+            (0x73, 0x20),
+            // Level 2 autovector target
+            (0x68, 0x00),
+            (0x69, 0x00),
+            (0x6a, 0x01),
+            (0x6b, 0x20),
+            (0x100, 0x4e),
+            (0x101, 0x71),
+            (0x120, 0x4e),
+            (0x121, 0x71),
+        ],
+    );
+    bus.queue_pending_interrupt(2);
+    bus.queue_pending_interrupt(4);
+    bus.queue_pending_interrupt(6);
+
+    let mut core = M68k::new();
+    core.reset(&mut bus).expect("reset succeeds");
+    let mut snapshot = core.save_state().expect("save state succeeds");
+    // Interrupt mask=4 should allow only levels 5-7.
+    set_snapshot_sr(&mut snapshot, 0x2400);
+    core.load_state(&snapshot).expect("load state succeeds");
+
+    let first = core
+        .execute_cycles(&mut bus, INTERRUPT_ENTRY_CYCLES)
+        .expect("execute succeeds");
+    assert_eq!(first, INTERRUPT_ENTRY_CYCLES);
+    assert_eq!(bus.highest_pending_interrupt_level(), Some(4));
+
+    // Level 4 is masked at IPL=4, so the CPU should execute a normal instruction and keep it pending.
+    let second = core.execute_cycles(&mut bus, NOP_CYCLES).expect("execute succeeds");
+    assert_eq!(second, NOP_CYCLES);
+    assert_eq!(bus.highest_pending_interrupt_level(), Some(4));
+
+    let mut lowered_mask = core.save_state().expect("save state succeeds");
+    set_snapshot_sr(&mut lowered_mask, 0x2100);
+    core.load_state(&lowered_mask).expect("load state succeeds");
+
+    let third = core
+        .execute_cycles(&mut bus, INTERRUPT_ENTRY_CYCLES)
+        .expect("execute succeeds");
+    assert_eq!(third, INTERRUPT_ENTRY_CYCLES);
+    assert_eq!(bus.highest_pending_interrupt_level(), Some(2));
+
+    let fourth = core
+        .execute_cycles(&mut bus, INTERRUPT_ENTRY_CYCLES)
+        .expect("execute succeeds");
+    assert_eq!(fourth, INTERRUPT_ENTRY_CYCLES);
+    assert_eq!(bus.highest_pending_interrupt_level(), None);
 }
 
 #[test]

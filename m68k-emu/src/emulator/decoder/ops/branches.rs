@@ -1,6 +1,6 @@
 use crate::{M68k, M68kBus, M68kDebugProbe, M68kError};
 
-use super::super::DecodedInstruction;
+use super::super::{DecodedInstruction, EffectiveAddress, OperandSize};
 
 pub(crate) fn decode<T>(
     cpu: &mut M68k<T>,
@@ -11,6 +11,17 @@ where
     T: M68kDebugProbe,
 {
     match opcode {
+        _ if (opcode & 0xf0f8) == 0x50c8 => {
+            Some(
+                cpu.fetch_extension_word(bus)
+                    .map(|word| DecodedInstruction::Dbcc {
+                        condition: ((opcode >> 8) & 0x0f) as u8,
+                        register: (opcode & 0x07) as usize,
+                        displacement: word as i16,
+                    }),
+            )
+        }
+        _ if (opcode & 0xf0c0) == 0x50c0 => Some(Ok(decode_scc(cpu, bus, opcode))),
         _ if (opcode & 0xff00) == 0x6000 => Some(
             cpu.decode_branch_displacement(bus, opcode)
                 .map(DecodedInstruction::Bra),
@@ -77,4 +88,30 @@ where
         ),
         _ => None,
     }
+}
+
+fn decode_scc<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> DecodedInstruction
+where
+    T: M68kDebugProbe,
+{
+    let condition = ((opcode >> 8) & 0x0f) as u8;
+    let mode = ((opcode >> 3) & 0x07) as u8;
+    let reg = (opcode & 0x07) as u8;
+
+    let dest = match cpu.decode_ea_field(bus, mode, reg, OperandSize::Byte) {
+        Ok(ea) => ea,
+        Err(_) => return DecodedInstruction::Illegal(opcode),
+    };
+
+    if matches!(
+        dest,
+        EffectiveAddress::AddrReg(_)
+            | EffectiveAddress::PcDisplace(_)
+            | EffectiveAddress::PcIndex(_)
+            | EffectiveAddress::Immediate(_)
+    ) {
+        return DecodedInstruction::Illegal(opcode);
+    }
+
+    DecodedInstruction::Scc { condition, dest }
 }

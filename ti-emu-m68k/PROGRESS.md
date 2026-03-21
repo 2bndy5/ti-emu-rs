@@ -1,30 +1,17 @@
 # Behavioral parity report & implementation progress
 
-There are still meaningful behavioral parity gaps between ti-emu-68k/src/ and
-ti-emu-68k/C-ref/tiemu/trunk/src/.
+There are still meaningful behavioral parity gaps between ti-emu-m68k/src/ and
+ti-emu-m68k/C-ref/tiemu/trunk/src/.
 
 ## High-impact gaps
 
-1. ⚙️ **68k instruction coverage** (PARTIALLY ADDRESSED)
-   - ✅ Added MOVEQ, broad Bcc support, arithmetic core, register unary ops,
-     register MOVE forms, logical core (AND/OR/EOR + ANDI/ORI/EORI), bit ops
-     immediate/dynamic register forms and immediate memory forms, ADD/SUB/CMP
-     `<ea> -> Dn` forms, ADD/SUB `Dn -> <ea>` forms, AND/OR `<ea> -> Dn` and
-     `Dn -> <ea>` forms, CMPA, CMPI, CMPM, MULU/MULS, DIVU/DIVS, EOR
-     `Dn -> <ea>` forms, test/extend, LEA, shift/rotate register forms, and MOVE
-     memory forms
-   - ⏳ Still need cycle-accuracy tuning and broader instruction coverage
-   - 🎯 Current estimate: ~73 critical instructions now working; need ~40-90
-     more for real OS code
-   - Tests: Emulator/core coverage extended for indexed EA and shift/MOVE
-     execution
-2. Link cable DBUS behavior is only partially mirrored on Rust side.
+1. Link cable DBUS behavior is only partially mirrored on Rust side.
    - Rust has DBUS-like status bits and AI4 triggering logic in
      machine_state.rs, but no full external cable/file-transfer pipeline.
    - TiEmu has full DBUS init/reset/IO/cable mapping in dbus.c and link
      integration points in interface.c.
    - Practical impact: transfer workflows are not at parity.
-3. Audio path is absent in Rust backend.
+2. Audio path is absent in Rust backend.
    - C reference includes full sound pipeline at audio.c and stream.c.
    - Rust src tree has no equivalent module under src.
 

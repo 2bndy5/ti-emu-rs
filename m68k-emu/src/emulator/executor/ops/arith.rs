@@ -66,22 +66,47 @@ where
             dest_reg,
             size,
         } => Some(execute_cmpa(cpu, bus, source, dest_reg, size)),
+        DecodedInstruction::ChkEaToDn { source, dest_reg } => {
+            Some(execute_chk(cpu, bus, source, dest_reg, start_pc))
+        }
         DecodedInstruction::AddqImmediate { value, dest, size } => {
             Some(execute_addq(cpu, bus, value, dest, size))
         }
         DecodedInstruction::SubqImmediate { value, dest, size } => {
             Some(execute_subq(cpu, bus, value, dest, size))
         }
-        DecodedInstruction::AddaReg {
+        DecodedInstruction::AddaEaToAn {
+            source,
+            dest_reg,
+            size,
+        } => Some(execute_adda(cpu, bus, source, dest_reg, size)),
+        DecodedInstruction::SubaEaToAn {
+            source,
+            dest_reg,
+            size,
+        } => Some(execute_suba(cpu, bus, source, dest_reg, size)),
+        DecodedInstruction::Addx {
             source_reg,
             dest_reg,
             size,
-        } => Some(Ok(execute_adda(cpu, source_reg, dest_reg, size))),
-        DecodedInstruction::SubaReg {
+            memory,
+        } => Some(execute_addx(cpu, bus, source_reg, dest_reg, size, memory)),
+        DecodedInstruction::Subx {
             source_reg,
             dest_reg,
             size,
-        } => Some(Ok(execute_suba(cpu, source_reg, dest_reg, size))),
+            memory,
+        } => Some(execute_subx(cpu, bus, source_reg, dest_reg, size, memory)),
+        DecodedInstruction::Abcd {
+            source_reg,
+            dest_reg,
+            memory,
+        } => Some(execute_abcd(cpu, bus, source_reg, dest_reg, memory)),
+        DecodedInstruction::Sbcd {
+            source_reg,
+            dest_reg,
+            memory,
+        } => Some(execute_sbcd(cpu, bus, source_reg, dest_reg, memory)),
         DecodedInstruction::MuluEaToDn { source, dest_reg } => {
             Some(execute_mulu(cpu, bus, source, dest_reg))
         }
@@ -104,6 +129,284 @@ where
     }
 }
 
+fn execute_addx_flags<T>(cpu: &mut M68k<T>, source: u32, dest: u32, result: u32, size: OperandSize)
+where
+    T: M68kDebugProbe,
+{
+    let mask = cpu.mask_for_size(size);
+    let sign_bit = cpu.sign_bit(size);
+    let source_masked = source & mask;
+    let dest_masked = dest & mask;
+    let result_masked = result & mask;
+    let total = u64::from(dest_masked)
+        + u64::from(source_masked)
+        + u64::from(u8::from(cpu.state.sr.extend));
+
+    cpu.state.sr.negative = (result_masked & sign_bit) != 0;
+    if result_masked != 0 {
+        cpu.state.sr.zero = false;
+    }
+    cpu.state.sr.overflow =
+        ((!(dest_masked ^ source_masked) & (dest_masked ^ result_masked)) & sign_bit) != 0;
+    cpu.state.sr.carry = total > u64::from(mask);
+    cpu.state.sr.extend = cpu.state.sr.carry;
+}
+
+fn execute_subx_flags<T>(cpu: &mut M68k<T>, source: u32, dest: u32, result: u32, size: OperandSize)
+where
+    T: M68kDebugProbe,
+{
+    let mask = cpu.mask_for_size(size);
+    let sign_bit = cpu.sign_bit(size);
+    let source_masked = source & mask;
+    let dest_masked = dest & mask;
+    let result_masked = result & mask;
+    let extend_in = u64::from(u8::from(cpu.state.sr.extend));
+
+    cpu.state.sr.negative = (result_masked & sign_bit) != 0;
+    if result_masked != 0 {
+        cpu.state.sr.zero = false;
+    }
+    cpu.state.sr.overflow =
+        (((source_masked ^ dest_masked) & (result_masked ^ dest_masked)) & sign_bit) != 0;
+    cpu.state.sr.carry = u64::from(dest_masked) < u64::from(source_masked) + extend_in;
+    cpu.state.sr.extend = cpu.state.sr.carry;
+}
+
+fn execute_addx<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source_reg: usize,
+    dest_reg: usize,
+    size: OperandSize,
+    memory: bool,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    if memory {
+        let source = cpu.read_ea(bus, EffectiveAddress::AddrPreDec(source_reg), size)?;
+        let dest = cpu.read_ea(bus, EffectiveAddress::AddrPreDec(dest_reg), size)?;
+        let result = dest
+            .wrapping_add(source)
+            .wrapping_add(u32::from(u8::from(cpu.state.sr.extend)));
+        cpu.write_ea(bus, EffectiveAddress::AddrIndirect(dest_reg), size, result)?;
+        execute_addx_flags(cpu, source, dest, result, size);
+        Ok(ADDX_MEM_CYCLES)
+    } else {
+        let source = cpu.read_data_reg_sized(source_reg, size);
+        let dest = cpu.read_data_reg_sized(dest_reg, size);
+        let result = dest
+            .wrapping_add(source)
+            .wrapping_add(u32::from(u8::from(cpu.state.sr.extend)));
+        cpu.write_data_reg_sized(dest_reg, size, result);
+        execute_addx_flags(cpu, source, dest, result, size);
+        Ok(ADDX_REG_CYCLES)
+    }
+}
+
+fn execute_subx<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source_reg: usize,
+    dest_reg: usize,
+    size: OperandSize,
+    memory: bool,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    if memory {
+        let source = cpu.read_ea(bus, EffectiveAddress::AddrPreDec(source_reg), size)?;
+        let dest = cpu.read_ea(bus, EffectiveAddress::AddrPreDec(dest_reg), size)?;
+        let result = dest
+            .wrapping_sub(source)
+            .wrapping_sub(u32::from(u8::from(cpu.state.sr.extend)));
+        cpu.write_ea(bus, EffectiveAddress::AddrIndirect(dest_reg), size, result)?;
+        execute_subx_flags(cpu, source, dest, result, size);
+        Ok(SUBX_MEM_CYCLES)
+    } else {
+        let source = cpu.read_data_reg_sized(source_reg, size);
+        let dest = cpu.read_data_reg_sized(dest_reg, size);
+        let result = dest
+            .wrapping_sub(source)
+            .wrapping_sub(u32::from(u8::from(cpu.state.sr.extend)));
+        cpu.write_data_reg_sized(dest_reg, size, result);
+        execute_subx_flags(cpu, source, dest, result, size);
+        Ok(SUBX_REG_CYCLES)
+    }
+}
+
+fn bcd_byte_to_decimal(value: u8) -> u8 {
+    ((value >> 4) & 0x0f) * 10 + (value & 0x0f)
+}
+
+fn decimal_to_bcd_byte(value: u8) -> u8 {
+    ((value / 10) << 4) | (value % 10)
+}
+
+fn execute_abcd_value<T>(cpu: &mut M68k<T>, source: u8, dest: u8) -> u8
+where
+    T: M68kDebugProbe,
+{
+    let extend_in = u16::from(u8::from(cpu.state.sr.extend));
+    let source_decimal = u16::from(bcd_byte_to_decimal(source));
+    let dest_decimal = u16::from(bcd_byte_to_decimal(dest));
+    let sum = source_decimal + dest_decimal + extend_in;
+    let carry = sum >= 100;
+    let result = decimal_to_bcd_byte(if carry { (sum - 100) as u8 } else { sum as u8 });
+
+    cpu.state.sr.negative = (result & 0x80) != 0;
+    if result != 0 {
+        cpu.state.sr.zero = false;
+    }
+    cpu.state.sr.overflow = false;
+    cpu.state.sr.carry = carry;
+    cpu.state.sr.extend = carry;
+
+    result
+}
+
+fn execute_sbcd_value<T>(cpu: &mut M68k<T>, source: u8, dest: u8) -> u8
+where
+    T: M68kDebugProbe,
+{
+    let extend_in = u8::from(cpu.state.sr.extend);
+    let source_decimal = bcd_byte_to_decimal(source);
+    let dest_decimal = bcd_byte_to_decimal(dest);
+    let subtrahend = source_decimal.wrapping_add(extend_in);
+    let (result_decimal, borrow) = if dest_decimal >= subtrahend {
+        (dest_decimal - subtrahend, false)
+    } else {
+        (
+            dest_decimal.wrapping_add(100).wrapping_sub(subtrahend),
+            true,
+        )
+    };
+    let result = decimal_to_bcd_byte(result_decimal);
+
+    cpu.state.sr.negative = (result & 0x80) != 0;
+    if result != 0 {
+        cpu.state.sr.zero = false;
+    }
+    cpu.state.sr.overflow = false;
+    cpu.state.sr.carry = borrow;
+    cpu.state.sr.extend = borrow;
+
+    result
+}
+
+fn execute_abcd<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source_reg: usize,
+    dest_reg: usize,
+    memory: bool,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    if memory {
+        let source = cpu.read_ea(
+            bus,
+            EffectiveAddress::AddrPreDec(source_reg),
+            OperandSize::Byte,
+        )? as u8;
+        let dest = cpu.read_ea(
+            bus,
+            EffectiveAddress::AddrPreDec(dest_reg),
+            OperandSize::Byte,
+        )? as u8;
+        let result = execute_abcd_value(cpu, source, dest);
+        cpu.write_ea(
+            bus,
+            EffectiveAddress::AddrIndirect(dest_reg),
+            OperandSize::Byte,
+            u32::from(result),
+        )?;
+        Ok(BCD_MEM_CYCLES)
+    } else {
+        let source = cpu.read_data_reg_sized(source_reg, OperandSize::Byte) as u8;
+        let dest = cpu.read_data_reg_sized(dest_reg, OperandSize::Byte) as u8;
+        let result = execute_abcd_value(cpu, source, dest);
+        cpu.write_data_reg_sized(dest_reg, OperandSize::Byte, u32::from(result));
+        Ok(BCD_REG_CYCLES)
+    }
+}
+
+fn execute_sbcd<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source_reg: usize,
+    dest_reg: usize,
+    memory: bool,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    if memory {
+        let source = cpu.read_ea(
+            bus,
+            EffectiveAddress::AddrPreDec(source_reg),
+            OperandSize::Byte,
+        )? as u8;
+        let dest = cpu.read_ea(
+            bus,
+            EffectiveAddress::AddrPreDec(dest_reg),
+            OperandSize::Byte,
+        )? as u8;
+        let result = execute_sbcd_value(cpu, source, dest);
+        cpu.write_ea(
+            bus,
+            EffectiveAddress::AddrIndirect(dest_reg),
+            OperandSize::Byte,
+            u32::from(result),
+        )?;
+        Ok(BCD_MEM_CYCLES)
+    } else {
+        let source = cpu.read_data_reg_sized(source_reg, OperandSize::Byte) as u8;
+        let dest = cpu.read_data_reg_sized(dest_reg, OperandSize::Byte) as u8;
+        let result = execute_sbcd_value(cpu, source, dest);
+        cpu.write_data_reg_sized(dest_reg, OperandSize::Byte, u32::from(result));
+        Ok(BCD_REG_CYCLES)
+    }
+}
+
+fn execute_chk<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source: EffectiveAddress,
+    dest_reg: usize,
+    start_pc: u32,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    let upper = cpu.read_ea(bus, source, OperandSize::Word)? as u16 as i16;
+    let value = (cpu.state.registers.d[dest_reg] & 0xffff) as u16 as i16;
+
+    if value < 0 {
+        cpu.state.sr.negative = true;
+        cpu.enter_exception(bus, 6, None)?;
+        cpu.emit_debug_event(M68kDebugEvent::ExceptionEntered {
+            vector: 6,
+            pc: start_pc,
+        })?;
+        return Ok(TRAP_ENTRY_CYCLES);
+    }
+
+    if value > upper {
+        cpu.state.sr.negative = false;
+        cpu.enter_exception(bus, 6, None)?;
+        cpu.emit_debug_event(M68kDebugEvent::ExceptionEntered {
+            vector: 6,
+            pc: start_pc,
+        })?;
+        return Ok(TRAP_ENTRY_CYCLES);
+    }
+
+    Ok(CHK_CYCLES)
+}
 fn execute_add_reg_reg<T>(
     cpu: &mut M68k<T>,
     source_reg: usize,
@@ -343,28 +646,40 @@ where
     Ok(SUBQ_CYCLES)
 }
 
-fn execute_adda<T>(cpu: &mut M68k<T>, source_reg: usize, dest_reg: usize, size: OperandSize) -> u32
+fn execute_adda<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source: EffectiveAddress,
+    dest_reg: usize,
+    size: OperandSize,
+) -> Result<u32, M68kError>
 where
     T: M68kDebugProbe,
 {
     let source = match size {
-        OperandSize::Word => (cpu.state.registers.d[source_reg] & 0xffff) as i16 as u32,
-        _ => cpu.state.registers.d[source_reg],
+        OperandSize::Word => (cpu.read_ea(bus, source, OperandSize::Word)? & 0xffff) as i16 as u32,
+        _ => cpu.read_ea(bus, source, OperandSize::Long)?,
     };
     cpu.state.registers.a[dest_reg] = cpu.state.registers.a[dest_reg].wrapping_add(source);
-    ADDA_CYCLES
+    Ok(ADDA_CYCLES)
 }
 
-fn execute_suba<T>(cpu: &mut M68k<T>, source_reg: usize, dest_reg: usize, size: OperandSize) -> u32
+fn execute_suba<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    source: EffectiveAddress,
+    dest_reg: usize,
+    size: OperandSize,
+) -> Result<u32, M68kError>
 where
     T: M68kDebugProbe,
 {
     let source = match size {
-        OperandSize::Word => (cpu.state.registers.d[source_reg] & 0xffff) as i16 as u32,
-        _ => cpu.state.registers.d[source_reg],
+        OperandSize::Word => (cpu.read_ea(bus, source, OperandSize::Word)? & 0xffff) as i16 as u32,
+        _ => cpu.read_ea(bus, source, OperandSize::Long)?,
     };
     cpu.state.registers.a[dest_reg] = cpu.state.registers.a[dest_reg].wrapping_sub(source);
-    SUBA_CYCLES
+    Ok(SUBA_CYCLES)
 }
 
 fn execute_mulu<T>(
@@ -520,6 +835,317 @@ mod tests {
     use super::*;
     use crate::M68kCore;
     use crate::emulator::test_fixtures::{TestBus, TestM68k, set_snapshot_sr};
+
+    #[test]
+    fn execute_cycles_runs_addx_register_with_extend_and_zero_chain() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #-1,D0
+            (0x100, 0x70),
+            (0x101, 0xff),
+            // MOVEQ #0,D1
+            (0x102, 0x72),
+            (0x103, 0x00),
+            // ADDX.B D1,D0
+            (0x104, 0xd1),
+            (0x105, 0x01),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x2014);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 12).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.d[0] & 0xff, 0x00);
+        assert_eq!(registers.sr & 0x001f, 0x0015);
+    }
+
+    #[test]
+    fn execute_cycles_runs_subx_register_direct() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #5,D0
+            (0x100, 0x70),
+            (0x101, 0x05),
+            // MOVEQ #2,D1
+            (0x102, 0x72),
+            (0x103, 0x02),
+            // SUBX.B D1,D0
+            (0x104, 0x91),
+            (0x105, 0x01),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 12).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.d[0] & 0xff, 0x03);
+        assert_eq!(registers.sr & 0x001f, 0x0000);
+    }
+
+    #[test]
+    fn execute_cycles_runs_addx_memory_predecrement() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0301,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x01),
+            // MOVEA.W #$0401,A1
+            (0x104, 0x32),
+            (0x105, 0x7c),
+            (0x106, 0x04),
+            (0x107, 0x01),
+            // ADDX.B -(A1),-(A0)
+            (0x108, 0xd1),
+            (0x109, 0x09),
+            (0x300, 0x02),
+            (0x400, 0x01),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 26).expect("execute succeeds");
+
+        assert_eq!(bus.read8(0x300).expect("dest read succeeds"), 0x03);
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[0], 0x0000_0300);
+        assert_eq!(registers.a[1], 0x0000_0400);
+    }
+
+    #[test]
+    fn execute_cycles_runs_subx_memory_predecrement_with_extend() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0301,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x01),
+            // MOVEA.W #$0401,A1
+            (0x104, 0x32),
+            (0x105, 0x7c),
+            (0x106, 0x04),
+            (0x107, 0x01),
+            // SUBX.B -(A1),-(A0)
+            (0x108, 0x91),
+            (0x109, 0x09),
+            (0x300, 0x05),
+            (0x400, 0x02),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x2010);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 26).expect("execute succeeds");
+
+        assert_eq!(bus.read8(0x300).expect("dest read succeeds"), 0x02);
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[0], 0x0000_0300);
+        assert_eq!(registers.a[1], 0x0000_0400);
+        assert_eq!(registers.sr & 0x001f, 0x0000);
+    }
+
+    #[test]
+    fn execute_cycles_runs_abcd_register_with_extend_and_zero_chain() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #$99,D0
+            (0x100, 0x70),
+            (0x101, 0x99),
+            // MOVEQ #0,D1
+            (0x102, 0x72),
+            (0x103, 0x00),
+            // ABCD D1,D0
+            (0x104, 0xc1),
+            (0x105, 0x01),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x2014);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 14).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.d[0] & 0xff, 0x00);
+        assert_eq!(registers.sr & 0x001f, 0x0015);
+    }
+
+    #[test]
+    fn execute_cycles_runs_sbcd_register_direct() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #$45,D0
+            (0x100, 0x70),
+            (0x101, 0x45),
+            // MOVEQ #$12,D1
+            (0x102, 0x72),
+            (0x103, 0x12),
+            // SBCD D1,D0
+            (0x104, 0x81),
+            (0x105, 0x01),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 14).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.d[0] & 0xff, 0x33);
+        assert_eq!(registers.sr & 0x001f, 0x0000);
+    }
+
+    #[test]
+    fn execute_cycles_runs_abcd_memory_predecrement() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0301,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x01),
+            // MOVEA.W #$0401,A1
+            (0x104, 0x32),
+            (0x105, 0x7c),
+            (0x106, 0x04),
+            (0x107, 0x01),
+            // ABCD -(A1),-(A0)
+            (0x108, 0xc1),
+            (0x109, 0x09),
+            (0x300, 0x45),
+            (0x400, 0x27),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 26).expect("execute succeeds");
+
+        assert_eq!(bus.read8(0x300).expect("dest read succeeds"), 0x72);
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[0], 0x0000_0300);
+        assert_eq!(registers.a[1], 0x0000_0400);
+    }
+
+    #[test]
+    fn execute_cycles_runs_sbcd_memory_predecrement_with_extend() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0301,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x01),
+            // MOVEA.W #$0401,A1
+            (0x104, 0x32),
+            (0x105, 0x7c),
+            (0x106, 0x04),
+            (0x107, 0x01),
+            // SBCD -(A1),-(A0)
+            (0x108, 0x81),
+            (0x109, 0x09),
+            (0x300, 0x45),
+            (0x400, 0x12),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x2010);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 26).expect("execute succeeds");
+
+        assert_eq!(bus.read8(0x300).expect("dest read succeeds"), 0x32);
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[0], 0x0000_0300);
+        assert_eq!(registers.a[1], 0x0000_0400);
+        assert_eq!(registers.sr & 0x001f, 0x0000);
+    }
+
     #[test]
     fn execute_cycles_runs_add_ea_to_dn_word() {
         let mut bus = TestBus::with_program(&[
@@ -948,6 +1574,74 @@ mod tests {
     }
 
     #[test]
+    fn execute_cycles_runs_adda_word_immediate_with_sign_extension() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            (0x100, 0xd0),
+            (0x101, 0xfc),
+            (0x102, 0xff),
+            (0x103, 0xff),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x2015);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 8).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[0], 0xffff_ffff);
+        assert_eq!(registers.sr, 0x2015);
+    }
+
+    #[test]
+    fn execute_cycles_runs_suba_long_absolute_short_source() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            (0x100, 0x91),
+            (0x101, 0xf8),
+            (0x102, 0x03),
+            (0x103, 0x00),
+            (0x300, 0x00),
+            (0x301, 0x00),
+            (0x302, 0x00),
+            (0x303, 0x02),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x2008);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 8).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[0], 0xffff_fffe);
+        assert_eq!(registers.sr, 0x2008);
+    }
+
+    #[test]
     fn execute_cycles_runs_cmpi_word_to_data_register() {
         let mut bus = TestBus::with_program(&[
             (0x00, 0x00),
@@ -1250,6 +1944,82 @@ mod tests {
             .expect("execute succeeds");
 
         assert_eq!(bus.read8(target).expect("target read succeeds"), 0x00);
+    }
+
+    #[test]
+    fn execute_cycles_runs_chk_without_trap_when_in_bounds() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #5,D1
+            (0x100, 0x72),
+            (0x101, 0x05),
+            // MOVEQ #3,D0
+            (0x102, 0x70),
+            (0x103, 0x03),
+            // CHK.W D1,D0
+            (0x104, 0x41),
+            (0x105, 0x81),
+            // NOP
+            (0x106, 0x4e),
+            (0x107, 0x71),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 20).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.pc, 0x0000_0108);
+        assert_eq!(registers.a[7], 0x0000_2000);
+    }
+
+    #[test]
+    fn execute_cycles_runs_chk_negative_trap_vector6() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // Vector 6 -> 0x0120
+            (0x18, 0x00),
+            (0x19, 0x00),
+            (0x1a, 0x01),
+            (0x1b, 0x20),
+            // MOVEQ #5,D1
+            (0x100, 0x72),
+            (0x101, 0x05),
+            // MOVEQ #-1,D0
+            (0x102, 0x70),
+            (0x103, 0xff),
+            // CHK.W D1,D0
+            (0x104, 0x41),
+            (0x105, 0x81),
+            // Handler NOP
+            (0x120, 0x4e),
+            (0x121, 0x71),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 42).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.pc, 0x0000_0120);
     }
 
     #[test]

@@ -216,11 +216,6 @@ where
         }
     }
 
-    /// Extracts destination register from opcode bits 2-0.
-    fn extract_dest_register(opcode: u16) -> usize {
-        (opcode & 0x07) as usize
-    }
-
     /// Extracts mode (bits 5-3) and register (bits 2-0) from opcode.
     fn extract_mode_and_register(opcode: u16) -> (u8, u8) {
         let mode = ((opcode >> 3) & 0x07) as u8;

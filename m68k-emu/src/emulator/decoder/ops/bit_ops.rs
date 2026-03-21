@@ -13,6 +13,7 @@ where
     T: M68kDebugProbe,
 {
     match opcode {
+        _ if (opcode & 0xf138) == 0x0108 => None,
         _ if (opcode & 0xf100) == 0x0100 => Some(Ok(decode_dynamic_bit_op(cpu, bus, opcode))),
         _ => None,
     }

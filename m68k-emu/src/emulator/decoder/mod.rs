@@ -41,6 +41,13 @@ where
             return result;
         }
 
+        if (opcode & 0xf000) == 0xa000 {
+            return Ok(DecodedInstruction::LineA);
+        }
+        if (opcode & 0xf000) == 0xf000 {
+            return Ok(DecodedInstruction::LineF);
+        }
+
         Ok(DecodedInstruction::Illegal(opcode))
     }
 }

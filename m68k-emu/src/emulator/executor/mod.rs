@@ -233,6 +233,26 @@ where
                 };
                 (result, c, false)
             }
+            ShiftKind::Roxl => {
+                let mut result = val;
+                let mut x = self.state.sr.extend;
+                for _ in 0..count {
+                    let new_x = (result & sign_bit) != 0;
+                    result = ((result << 1) & mask) | u32::from(u8::from(x));
+                    x = new_x;
+                }
+                (result, x, false)
+            }
+            ShiftKind::Roxr => {
+                let mut result = val;
+                let mut x = self.state.sr.extend;
+                for _ in 0..count {
+                    let new_x = (result & 1) != 0;
+                    result = (result >> 1) | (u32::from(u8::from(x)) << (width - 1));
+                    x = new_x;
+                }
+                (result, x, false)
+            }
             ShiftKind::Rol => {
                 let effective = count % width;
                 let shifted = if effective == 0 {

@@ -5,6 +5,8 @@ pub(super) enum ShiftKind {
     Asr,
     Lsl,
     Lsr,
+    Roxl,
+    Roxr,
     Rol,
     Ror,
 }
@@ -68,6 +70,7 @@ pub(super) enum BitOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DecodedInstruction {
     Nop,
+    Reset,
     Bra(i16),
     Bsr(i16),
     Bhi(i16),
@@ -84,6 +87,15 @@ pub(super) enum DecodedInstruction {
     Blt(i16),
     Bge(i16),
     Bgt(i16),
+    Dbcc {
+        condition: u8,
+        register: usize,
+        displacement: i16,
+    },
+    Scc {
+        condition: u8,
+        dest: EffectiveAddress,
+    },
     MoveRegReg {
         source_reg: usize,
         dest_reg: usize,
@@ -97,6 +109,18 @@ pub(super) enum DecodedInstruction {
     Moveq {
         value: u8,
         register: usize,
+    },
+    ExgDataRegs {
+        first_reg: usize,
+        second_reg: usize,
+    },
+    ExgAddrRegs {
+        first_reg: usize,
+        second_reg: usize,
+    },
+    ExgDataAddrRegs {
+        data_reg: usize,
+        addr_reg: usize,
     },
     AddRegReg {
         source_reg: usize,
@@ -148,6 +172,10 @@ pub(super) enum DecodedInstruction {
         dest_reg: usize,
         size: OperandSize,
     },
+    ChkEaToDn {
+        source: EffectiveAddress,
+        dest_reg: usize,
+    },
     MuluEaToDn {
         source: EffectiveAddress,
         dest_reg: usize,
@@ -179,15 +207,37 @@ pub(super) enum DecodedInstruction {
         dest: EffectiveAddress,
         size: OperandSize,
     },
-    AddaReg {
-        source_reg: usize,
+    AddaEaToAn {
+        source: EffectiveAddress,
         dest_reg: usize,
         size: OperandSize,
     },
-    SubaReg {
+    SubaEaToAn {
+        source: EffectiveAddress,
+        dest_reg: usize,
+        size: OperandSize,
+    },
+    Addx {
         source_reg: usize,
         dest_reg: usize,
         size: OperandSize,
+        memory: bool,
+    },
+    Subx {
+        source_reg: usize,
+        dest_reg: usize,
+        size: OperandSize,
+        memory: bool,
+    },
+    Abcd {
+        source_reg: usize,
+        dest_reg: usize,
+        memory: bool,
+    },
+    Sbcd {
+        source_reg: usize,
+        dest_reg: usize,
+        memory: bool,
     },
     AndRegReg {
         source_reg: usize,
@@ -229,19 +279,19 @@ pub(super) enum DecodedInstruction {
         dest: EffectiveAddress,
         size: OperandSize,
     },
-    OriImmediateReg {
+    OriImmediateEa {
         value: u32,
-        dest_reg: usize,
+        dest: EffectiveAddress,
         size: OperandSize,
     },
-    AndiImmediateReg {
+    AndiImmediateEa {
         value: u32,
-        dest_reg: usize,
+        dest: EffectiveAddress,
         size: OperandSize,
     },
-    EoriImmediateReg {
+    EoriImmediateEa {
         value: u32,
-        dest_reg: usize,
+        dest: EffectiveAddress,
         size: OperandSize,
     },
     BitOpImmediateEa {
@@ -274,6 +324,16 @@ pub(super) enum DecodedInstruction {
         register: usize,
         size: OperandSize,
     },
+    TstEa {
+        source: EffectiveAddress,
+        size: OperandSize,
+    },
+    TasReg {
+        register: usize,
+    },
+    TasEa {
+        dest: EffectiveAddress,
+    },
     ExtReg {
         register: usize,
         size: OperandSize,
@@ -282,13 +342,51 @@ pub(super) enum DecodedInstruction {
         register: usize,
         size: OperandSize,
     },
+    ClrEa {
+        dest: EffectiveAddress,
+        size: OperandSize,
+    },
     NegReg {
         register: usize,
+        size: OperandSize,
+    },
+    NegxReg {
+        register: usize,
+        size: OperandSize,
+    },
+    NegEa {
+        dest: EffectiveAddress,
+        size: OperandSize,
+    },
+    NegxEa {
+        dest: EffectiveAddress,
         size: OperandSize,
     },
     NotReg {
         register: usize,
         size: OperandSize,
+    },
+    NotEa {
+        dest: EffectiveAddress,
+        size: OperandSize,
+    },
+    Nbcd {
+        dest: EffectiveAddress,
+    },
+    MoveAnToUsp {
+        register: usize,
+    },
+    MoveUspToAn {
+        register: usize,
+    },
+    MoveSrToEa {
+        dest: EffectiveAddress,
+    },
+    MoveEaToCcr {
+        source: EffectiveAddress,
+    },
+    MoveEaToSr {
+        source: EffectiveAddress,
     },
     SwapReg {
         register: usize,
@@ -304,10 +402,33 @@ pub(super) enum DecodedInstruction {
         dest_reg: usize,
         size: OperandSize,
     },
+    /// Shift or rotate a word-sized memory operand by one bit.
+    ShiftRotateEa {
+        kind: ShiftKind,
+        dest: EffectiveAddress,
+    },
     /// MOVE with at least one non-data-register effective address operand.
     MoveEaEa {
         source: EffectiveAddress,
         dest: EffectiveAddress,
+        size: OperandSize,
+    },
+    /// MOVEP d16(An),Dn and MOVEP Dn,d16(An)
+    Movep {
+        data_reg: usize,
+        addr_reg: usize,
+        displacement: i16,
+        size: OperandSize,
+        memory_to_register: bool,
+    },
+    MovemRegToEa {
+        mask: u16,
+        dest: EffectiveAddress,
+        size: OperandSize,
+    },
+    MovemEaToReg {
+        mask: u16,
+        source: EffectiveAddress,
         size: OperandSize,
     },
     Stop(u16),
@@ -316,6 +437,8 @@ pub(super) enum DecodedInstruction {
     Jsr(EffectiveAddress),
     /// JMP <ea>: Unconditional jump to an effective address
     Jmp(EffectiveAddress),
+    /// PEA <ea>: Push effective address longword onto stack.
+    Pea(EffectiveAddress),
     /// LINK An,#d16: Save old An, compute new A7, store offset in An
     Link {
         register: usize,
@@ -337,8 +460,18 @@ pub(super) enum DecodedInstruction {
         dest: EffectiveAddress,
         size: OperandSize,
     },
+    Trapv,
+    OriImmediateCcr(u8),
+    AndiImmediateCcr(u8),
+    EoriImmediateCcr(u8),
+    OriImmediateSr(u16),
+    AndiImmediateSr(u16),
+    EoriImmediateSr(u16),
+    LineA,
+    LineF,
     Rts,
     Rte,
+    Rtr,
     Trap(u8),
     Illegal(u16),
 }

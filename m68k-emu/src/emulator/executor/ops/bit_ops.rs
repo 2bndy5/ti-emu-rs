@@ -52,21 +52,15 @@ where
             dest,
             size,
         } => Some(execute_eor_dn_to_ea(cpu, bus, source_reg, dest, size)),
-        DecodedInstruction::OriImmediateReg {
-            value,
-            dest_reg,
-            size,
-        } => Some(Ok(execute_ori(cpu, value, dest_reg, size))),
-        DecodedInstruction::AndiImmediateReg {
-            value,
-            dest_reg,
-            size,
-        } => Some(Ok(execute_andi(cpu, value, dest_reg, size))),
-        DecodedInstruction::EoriImmediateReg {
-            value,
-            dest_reg,
-            size,
-        } => Some(Ok(execute_eori(cpu, value, dest_reg, size))),
+        DecodedInstruction::OriImmediateEa { value, dest, size } => {
+            Some(execute_ori(cpu, bus, value, dest, size))
+        }
+        DecodedInstruction::AndiImmediateEa { value, dest, size } => {
+            Some(execute_andi(cpu, bus, value, dest, size))
+        }
+        DecodedInstruction::EoriImmediateEa { value, dest, size } => {
+            Some(execute_eori(cpu, bus, value, dest, size))
+        }
         DecodedInstruction::BitOpImmediateEa {
             operation,
             bit_number,
@@ -247,37 +241,55 @@ where
     Ok(EOR_REG_REG_CYCLES)
 }
 
-fn execute_ori<T>(cpu: &mut M68k<T>, value: u32, dest_reg: usize, size: OperandSize) -> u32
+fn execute_ori<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    value: u32,
+    dest: super::super::EffectiveAddress,
+    size: OperandSize,
+) -> Result<u32, M68kError>
 where
     T: M68kDebugProbe,
 {
-    let dest = cpu.read_data_reg_sized(dest_reg, size);
-    let result = dest | (value & cpu.mask_for_size(size));
-    cpu.write_data_reg_sized(dest_reg, size, result);
+    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let result = dest_value | (value & cpu.mask_for_size(size));
+    cpu.write_ea(bus, dest, size, result)?;
     cpu.update_logic_flags(result, size);
-    ORI_IMMEDIATE_REG_CYCLES
+    Ok(ORI_IMMEDIATE_REG_CYCLES)
 }
 
-fn execute_andi<T>(cpu: &mut M68k<T>, value: u32, dest_reg: usize, size: OperandSize) -> u32
+fn execute_andi<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    value: u32,
+    dest: super::super::EffectiveAddress,
+    size: OperandSize,
+) -> Result<u32, M68kError>
 where
     T: M68kDebugProbe,
 {
-    let dest = cpu.read_data_reg_sized(dest_reg, size);
-    let result = dest & (value & cpu.mask_for_size(size));
-    cpu.write_data_reg_sized(dest_reg, size, result);
+    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let result = dest_value & (value & cpu.mask_for_size(size));
+    cpu.write_ea(bus, dest, size, result)?;
     cpu.update_logic_flags(result, size);
-    ANDI_IMMEDIATE_REG_CYCLES
+    Ok(ANDI_IMMEDIATE_REG_CYCLES)
 }
 
-fn execute_eori<T>(cpu: &mut M68k<T>, value: u32, dest_reg: usize, size: OperandSize) -> u32
+fn execute_eori<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    value: u32,
+    dest: super::super::EffectiveAddress,
+    size: OperandSize,
+) -> Result<u32, M68kError>
 where
     T: M68kDebugProbe,
 {
-    let dest = cpu.read_data_reg_sized(dest_reg, size);
-    let result = dest ^ (value & cpu.mask_for_size(size));
-    cpu.write_data_reg_sized(dest_reg, size, result);
+    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let result = dest_value ^ (value & cpu.mask_for_size(size));
+    cpu.write_ea(bus, dest, size, result)?;
     cpu.update_logic_flags(result, size);
-    EORI_IMMEDIATE_REG_CYCLES
+    Ok(EORI_IMMEDIATE_REG_CYCLES)
 }
 
 fn execute_btst<T>(cpu: &mut M68k<T>, bit_number: u8, dest_reg: usize) -> u32
@@ -474,5 +486,58 @@ mod tests {
             .expect("register inspection succeeds");
         assert_eq!(registers.sr & 0x0004, 0x0000);
         assert_eq!(registers.pc, 0x0000_010c);
+    }
+
+    #[test]
+    fn execute_cycles_runs_immediate_logical_ops_on_memory_byte() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // ORI.B #$0f,$00000300
+            (0x100, 0x00),
+            (0x101, 0x39),
+            (0x102, 0x00),
+            (0x103, 0x0f),
+            (0x104, 0x00),
+            (0x105, 0x00),
+            (0x106, 0x03),
+            (0x107, 0x00),
+            // ANDI.B #$f0,$00000300
+            (0x108, 0x02),
+            (0x109, 0x39),
+            (0x10a, 0x00),
+            (0x10b, 0xf0),
+            (0x10c, 0x00),
+            (0x10d, 0x00),
+            (0x10e, 0x03),
+            (0x10f, 0x00),
+            // EORI.B #$aa,$00000300
+            (0x110, 0x0a),
+            (0x111, 0x39),
+            (0x112, 0x00),
+            (0x113, 0xaa),
+            (0x114, 0x00),
+            (0x115, 0x00),
+            (0x116, 0x03),
+            (0x117, 0x00),
+            (0x300, 0x00),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 24).expect("execute succeeds");
+
+        assert_eq!(bus.read8(0x300).expect("memory read succeeds"), 0xaa);
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.pc, 0x0000_0118);
+        assert_eq!(registers.sr & 0x000f, 0x0008);
     }
 } // end tests

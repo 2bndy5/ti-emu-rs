@@ -15,6 +15,17 @@ where
         DecodedInstruction::Moveq { value, register } => {
             Some(Ok(execute_moveq(cpu, value, register)))
         }
+        DecodedInstruction::ExgDataRegs {
+            first_reg,
+            second_reg,
+        } => Some(Ok(execute_exg_data_regs(cpu, first_reg, second_reg))),
+        DecodedInstruction::ExgAddrRegs {
+            first_reg,
+            second_reg,
+        } => Some(Ok(execute_exg_addr_regs(cpu, first_reg, second_reg))),
+        DecodedInstruction::ExgDataAddrRegs { data_reg, addr_reg } => {
+            Some(Ok(execute_exg_data_addr_regs(cpu, data_reg, addr_reg)))
+        }
         DecodedInstruction::MoveRegReg {
             source_reg,
             dest_reg,
@@ -25,6 +36,27 @@ where
         ),
         DecodedInstruction::MoveEaEa { source, dest, size } => {
             Some(execute_move_ea_ea(cpu, bus, source, dest, size))
+        }
+        DecodedInstruction::Movep {
+            data_reg,
+            addr_reg,
+            displacement,
+            size,
+            memory_to_register,
+        } => Some(execute_movep(
+            cpu,
+            bus,
+            data_reg,
+            addr_reg,
+            displacement,
+            size,
+            memory_to_register,
+        )),
+        DecodedInstruction::MovemRegToEa { mask, dest, size } => {
+            Some(execute_movem_reg_to_ea(cpu, bus, mask, dest, size))
+        }
+        DecodedInstruction::MovemEaToReg { mask, source, size } => {
+            Some(execute_movem_ea_to_reg(cpu, bus, mask, source, size))
         }
         DecodedInstruction::LeaReg { source, dest_reg } => Some(execute_lea(cpu, source, dest_reg)),
         _ => None,
@@ -42,6 +74,33 @@ where
     cpu.state.sr.overflow = false;
     cpu.state.sr.carry = false;
     MOVEQ_CYCLES
+}
+
+fn execute_exg_data_regs<T>(cpu: &mut M68k<T>, first_reg: usize, second_reg: usize) -> u32
+where
+    T: M68kDebugProbe,
+{
+    cpu.state.registers.d.swap(first_reg, second_reg);
+    EXG_CYCLES
+}
+
+fn execute_exg_addr_regs<T>(cpu: &mut M68k<T>, first_reg: usize, second_reg: usize) -> u32
+where
+    T: M68kDebugProbe,
+{
+    cpu.state.registers.a.swap(first_reg, second_reg);
+    EXG_CYCLES
+}
+
+fn execute_exg_data_addr_regs<T>(cpu: &mut M68k<T>, data_reg: usize, addr_reg: usize) -> u32
+where
+    T: M68kDebugProbe,
+{
+    core::mem::swap(
+        &mut cpu.state.registers.d[data_reg],
+        &mut cpu.state.registers.a[addr_reg],
+    );
+    EXG_CYCLES
 }
 
 fn execute_move_reg_reg<T>(
@@ -122,11 +181,445 @@ where
     Ok(LEA_CYCLES)
 }
 
+fn execute_movep<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    data_reg: usize,
+    addr_reg: usize,
+    displacement: i16,
+    size: super::super::OperandSize,
+    memory_to_register: bool,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    let base = cpu.state.registers.a[addr_reg].wrapping_add(displacement as u32);
+
+    if memory_to_register {
+        let value = match size {
+            super::super::OperandSize::Word => {
+                let hi =
+                    u32::from(cpu.read_operand(bus, base, super::super::OperandSize::Byte)? as u8);
+                let lo = u32::from(cpu.read_operand(
+                    bus,
+                    base.wrapping_add(2),
+                    super::super::OperandSize::Byte,
+                )? as u8);
+                (hi << 8) | lo
+            }
+            super::super::OperandSize::Long => {
+                let b0 =
+                    u32::from(cpu.read_operand(bus, base, super::super::OperandSize::Byte)? as u8);
+                let b1 = u32::from(cpu.read_operand(
+                    bus,
+                    base.wrapping_add(2),
+                    super::super::OperandSize::Byte,
+                )? as u8);
+                let b2 = u32::from(cpu.read_operand(
+                    bus,
+                    base.wrapping_add(4),
+                    super::super::OperandSize::Byte,
+                )? as u8);
+                let b3 = u32::from(cpu.read_operand(
+                    bus,
+                    base.wrapping_add(6),
+                    super::super::OperandSize::Byte,
+                )? as u8);
+                (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+            }
+            super::super::OperandSize::Byte => 0,
+        };
+
+        match size {
+            super::super::OperandSize::Word => {
+                cpu.state.registers.d[data_reg] =
+                    (cpu.state.registers.d[data_reg] & 0xffff_0000) | (value & 0xffff);
+                Ok(MOVEP_WORD_CYCLES)
+            }
+            super::super::OperandSize::Long => {
+                cpu.state.registers.d[data_reg] = value;
+                Ok(MOVEP_LONG_CYCLES)
+            }
+            super::super::OperandSize::Byte => Ok(MOVEP_WORD_CYCLES),
+        }
+    } else {
+        let value = cpu.state.registers.d[data_reg];
+        match size {
+            super::super::OperandSize::Word => {
+                cpu.write_operand(
+                    bus,
+                    base,
+                    super::super::OperandSize::Byte,
+                    (value >> 8) & 0xff,
+                )?;
+                cpu.write_operand(
+                    bus,
+                    base.wrapping_add(2),
+                    super::super::OperandSize::Byte,
+                    value & 0xff,
+                )?;
+                Ok(MOVEP_WORD_CYCLES)
+            }
+            super::super::OperandSize::Long => {
+                cpu.write_operand(
+                    bus,
+                    base,
+                    super::super::OperandSize::Byte,
+                    (value >> 24) & 0xff,
+                )?;
+                cpu.write_operand(
+                    bus,
+                    base.wrapping_add(2),
+                    super::super::OperandSize::Byte,
+                    (value >> 16) & 0xff,
+                )?;
+                cpu.write_operand(
+                    bus,
+                    base.wrapping_add(4),
+                    super::super::OperandSize::Byte,
+                    (value >> 8) & 0xff,
+                )?;
+                cpu.write_operand(
+                    bus,
+                    base.wrapping_add(6),
+                    super::super::OperandSize::Byte,
+                    value & 0xff,
+                )?;
+                Ok(MOVEP_LONG_CYCLES)
+            }
+            super::super::OperandSize::Byte => Ok(MOVEP_WORD_CYCLES),
+        }
+    }
+}
+
+fn movem_step(size: super::super::OperandSize) -> u32 {
+    match size {
+        super::super::OperandSize::Word => 2,
+        super::super::OperandSize::Long => 4,
+        super::super::OperandSize::Byte => 1,
+    }
+}
+
+fn movem_addr_from_ea<T>(cpu: &M68k<T>, ea: EffectiveAddress) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    match ea {
+        EffectiveAddress::AddrIndirect(n) => Ok(cpu.state.registers.a[n]),
+        EffectiveAddress::AddrDisplace { reg, displacement } => {
+            Ok(cpu.state.registers.a[reg].wrapping_add(displacement as u32))
+        }
+        EffectiveAddress::AddrIndex(addr)
+        | EffectiveAddress::AbsShort(addr)
+        | EffectiveAddress::AbsLong(addr)
+        | EffectiveAddress::PcDisplace(addr)
+        | EffectiveAddress::PcIndex(addr) => Ok(addr),
+        _ => Err(M68kError::Unsupported("invalid MOVEM effective address")),
+    }
+}
+
+fn read_movem_reg<T>(cpu: &M68k<T>, reg: usize) -> u32
+where
+    T: M68kDebugProbe,
+{
+    if reg < 8 {
+        cpu.state.registers.d[reg]
+    } else {
+        cpu.state.registers.a[reg - 8]
+    }
+}
+
+fn write_movem_reg<T>(cpu: &mut M68k<T>, reg: usize, size: super::super::OperandSize, value: u32)
+where
+    T: M68kDebugProbe,
+{
+    let written = match size {
+        super::super::OperandSize::Word => value as u16 as i16 as i32 as u32,
+        _ => value,
+    };
+    if reg < 8 {
+        cpu.state.registers.d[reg] = written;
+    } else {
+        cpu.state.registers.a[reg - 8] = written;
+    }
+}
+
+fn execute_movem_reg_to_ea<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    mask: u16,
+    dest: EffectiveAddress,
+    size: super::super::OperandSize,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    let step = movem_step(size);
+
+    if let EffectiveAddress::AddrPreDec(n) = dest {
+        let mut addr = cpu.state.registers.a[n];
+        for reg in (0..16).rev() {
+            if (mask & (1u16 << reg)) == 0 {
+                continue;
+            }
+            addr = addr.wrapping_sub(step);
+            let value = read_movem_reg(cpu, reg);
+            cpu.write_operand(bus, addr, size, value)?;
+        }
+        cpu.state.registers.a[n] = addr;
+        return Ok(MOVEM_CYCLES);
+    }
+
+    let mut addr = movem_addr_from_ea(cpu, dest)?;
+    for reg in 0..16 {
+        if (mask & (1u16 << reg)) == 0 {
+            continue;
+        }
+        let value = read_movem_reg(cpu, reg);
+        cpu.write_operand(bus, addr, size, value)?;
+        addr = addr.wrapping_add(step);
+    }
+
+    Ok(MOVEM_CYCLES)
+}
+
+fn execute_movem_ea_to_reg<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    mask: u16,
+    source: EffectiveAddress,
+    size: super::super::OperandSize,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    let step = movem_step(size);
+
+    if let EffectiveAddress::AddrPostInc(n) = source {
+        let mut addr = cpu.state.registers.a[n];
+        for reg in 0..16 {
+            if (mask & (1u16 << reg)) == 0 {
+                continue;
+            }
+            let value = cpu.read_operand(bus, addr, size)?;
+            write_movem_reg(cpu, reg, size, value);
+            addr = addr.wrapping_add(step);
+        }
+        cpu.state.registers.a[n] = addr;
+        return Ok(MOVEM_CYCLES);
+    }
+
+    let mut addr = movem_addr_from_ea(cpu, source)?;
+    for reg in 0..16 {
+        if (mask & (1u16 << reg)) == 0 {
+            continue;
+        }
+        let value = cpu.read_operand(bus, addr, size)?;
+        write_movem_reg(cpu, reg, size, value);
+        addr = addr.wrapping_add(step);
+    }
+
+    Ok(MOVEM_CYCLES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::M68kCore;
-    use crate::emulator::test_fixtures::{TestBus, TestM68k};
+    use crate::emulator::test_fixtures::{TestBus, TestM68k, set_snapshot_sr};
+
+    #[test]
+    fn execute_cycles_runs_exg_data_registers_without_touching_ccr() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #1,D0
+            (0x100, 0x70),
+            (0x101, 0x01),
+            // MOVEQ #2,D1
+            (0x102, 0x72),
+            (0x103, 0x02),
+            // EXG D0,D1
+            (0x104, 0xc1),
+            (0x105, 0x41),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 8).expect("setup succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        set_snapshot_sr(&mut snapshot, 0x201f);
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, EXG_CYCLES)
+            .expect("execute succeeds");
+
+        let regs = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(regs.d[0], 0x0000_0002);
+        assert_eq!(regs.d[1], 0x0000_0001);
+        assert_eq!(regs.sr & 0x001f, 0x001f);
+        assert_eq!(regs.pc, 0x0000_0106);
+    }
+
+    #[test]
+    fn execute_cycles_runs_exg_address_registers() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0300,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x00),
+            // MOVEA.W #$0400,A1
+            (0x104, 0x32),
+            (0x105, 0x7c),
+            (0x106, 0x04),
+            (0x107, 0x00),
+            // EXG A0,A1
+            (0x108, 0xc1),
+            (0x109, 0x49),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 16).expect("setup succeeds");
+        core.execute_cycles(&mut bus, EXG_CYCLES)
+            .expect("execute succeeds");
+
+        let regs = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(regs.a[0], 0x0000_0400);
+        assert_eq!(regs.a[1], 0x0000_0300);
+        assert_eq!(regs.pc, 0x0000_010a);
+    }
+
+    #[test]
+    fn execute_cycles_runs_exg_data_and_address_registers() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #5,D0
+            (0x100, 0x70),
+            (0x101, 0x05),
+            // MOVEA.W #$0300,A1
+            (0x102, 0x32),
+            (0x103, 0x7c),
+            (0x104, 0x03),
+            (0x105, 0x00),
+            // EXG D0,A1
+            (0x106, 0xc1),
+            (0x107, 0x89),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 14).expect("execute succeeds");
+
+        let regs = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(regs.d[0], 0x0000_0300);
+        assert_eq!(regs.a[1], 0x0000_0005);
+    }
+
+    #[test]
+    fn execute_cycles_runs_movep_word_memory_to_register() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0300,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x00),
+            // MOVEP.W 0(A0),D1
+            (0x104, 0x03),
+            (0x105, 0x08),
+            (0x106, 0x00),
+            (0x107, 0x00),
+            (0x300, 0x12),
+            (0x302, 0x34),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 24).expect("execute succeeds");
+
+        let regs = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(regs.d[1] & 0xffff, 0x1234);
+        assert_eq!(regs.pc, 0x0000_0108);
+    }
+
+    #[test]
+    fn execute_cycles_runs_movep_long_register_to_memory() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEA.W #$0300,A0
+            (0x100, 0x30),
+            (0x101, 0x7c),
+            (0x102, 0x03),
+            (0x103, 0x00),
+            // ORI.L #$12345678,D1
+            (0x104, 0x00),
+            (0x105, 0x81),
+            (0x106, 0x12),
+            (0x107, 0x34),
+            (0x108, 0x56),
+            (0x109, 0x78),
+            // MOVEP.L D1,0(A0)
+            (0x10a, 0x03),
+            (0x10b, 0xc8),
+            (0x10c, 0x00),
+            (0x10d, 0x00),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 40).expect("execute succeeds");
+
+        assert_eq!(bus.read8(0x300).expect("read succeeds"), 0x12);
+        assert_eq!(bus.read8(0x302).expect("read succeeds"), 0x34);
+        assert_eq!(bus.read8(0x304).expect("read succeeds"), 0x56);
+        assert_eq!(bus.read8(0x306).expect("read succeeds"), 0x78);
+    }
+
     #[test]
     fn cycle_accounting_move_immediate_byte_matches_constant() {
         let target = 0x0210_u32;
@@ -352,5 +845,80 @@ mod tests {
             .expect("register inspection succeeds");
         assert_eq!(registers.a[0], 0x0000_0300);
         assert_eq!(registers.d[1] & 0xff, 0xaa);
+    }
+
+    #[test]
+    fn execute_cycles_runs_movem_long_registers_to_absolute_long() {
+        let target = 0x0300_u32;
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEQ #1,D0
+            (0x100, 0x70),
+            (0x101, 0x01),
+            // MOVEQ #2,D1
+            (0x102, 0x72),
+            (0x103, 0x02),
+            // MOVEM.L D0/D1,$00000300
+            (0x104, 0x48),
+            (0x105, 0xf9),
+            (0x106, 0x00),
+            (0x107, 0x03),
+            (0x108, 0x00),
+            (0x109, 0x00),
+            (0x10a, 0x03),
+            (0x10b, 0x00),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, 20).expect("execute succeeds");
+
+        assert_eq!(bus.read_be_u32(target), 0x0000_0001);
+        assert_eq!(bus.read_be_u32(target + 4), 0x0000_0002);
+    }
+
+    #[test]
+    fn execute_cycles_runs_movem_word_memory_to_registers() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // MOVEM.W $00000300,D0/D1
+            (0x100, 0x4c),
+            (0x101, 0xb9),
+            (0x102, 0x00),
+            (0x103, 0x03),
+            (0x104, 0x00),
+            (0x105, 0x00),
+            (0x106, 0x03),
+            (0x107, 0x00),
+            (0x300, 0xff),
+            (0x301, 0xfe),
+            (0x302, 0x00),
+            (0x303, 0x7f),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        core.execute_cycles(&mut bus, MOVEM_CYCLES)
+            .expect("execute succeeds");
+
+        let regs = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(regs.d[0], 0xffff_fffe);
+        assert_eq!(regs.d[1], 0x0000_007f);
     }
 } // end tests

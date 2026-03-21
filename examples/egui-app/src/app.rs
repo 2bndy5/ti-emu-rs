@@ -1,7 +1,21 @@
-use ti_emu_68k::{CalculatorModel, EmulationBackend, M68kDebugRegisters, ModelBackend};
+use ti_emu_m68k::{
+    CalculatorModel, EmulationBackend, M68kDebugProbe, M68kDebugRegisters, ModelBackend,
+};
+
+pub struct DebugProbeLogger;
+
+impl M68kDebugProbe for DebugProbeLogger {
+    fn on_event(
+        &mut self,
+        event: &ti_emu_m68k::M68kDebugEvent,
+    ) -> Result<(), ti_emu_m68k::M68kError> {
+        log::debug!("Debug event: {event:?}");
+        Ok(())
+    }
+}
 
 pub struct App {
-    pub backend: ModelBackend,
+    pub backend: ModelBackend<DebugProbeLogger>,
     pub scale: f32,
     pub texture: Option<egui::TextureHandle>,
     pub last_frame_cycles: u64,
@@ -19,8 +33,11 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        let mut backend = ModelBackend::with_model(CalculatorModel::Ti89Ti);
+        let mut backend = ModelBackend::<DebugProbeLogger>::with_model(CalculatorModel::Ti89Ti);
         let mut last_error = None;
+
+        let probe_logger: DebugProbeLogger = DebugProbeLogger;
+        backend.set_cpu_debug_probe(Some(probe_logger));
 
         if let Err(error) = backend.load_rom_from_path("examples/TI89Titanium_OS.89u") {
             let err_str = error.to_string();

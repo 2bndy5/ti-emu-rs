@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 eframe = "0.33"
 egui = "0.33"
-ti-emu-68k = { path = "../../ti-emu-68k", features = ["logging", "debugger"] }
+ti-emu-m68k = { path = "../../ti-emu-m68k", features = ["logging", "debugger"] }
 log = { workspace = true }
 
 [package.metadata]

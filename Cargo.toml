@@ -1,7 +1,8 @@
 [workspace]
-members = ["examples/*", "ti-emu-68k"]
-default-members = ["ti-emu-68k"]
+members = ["examples/*", "m68k-emu", "ti-emu-m68k"]
+default-members = ["ti-emu-m68k", "m68k-emu"]
 resolver = "2"
 
 [workspace.dependencies]
 log = "0.4"
+thiserror = "2"

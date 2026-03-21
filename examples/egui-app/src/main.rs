@@ -5,7 +5,7 @@ mod logging;
 use eframe::egui;
 use egui::ColorImage;
 use egui::TextureOptions;
-use ti_emu_68k::EmulationBackend;
+use ti_emu_m68k::EmulationBackend;
 
 fn main() -> eframe::Result<()> {
     let logger = logging::SimpleLogger;

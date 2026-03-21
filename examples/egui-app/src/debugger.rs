@@ -1,5 +1,5 @@
 use crate::app::App;
-use ti_emu_68k::M68kDebugRegisters;
+use ti_emu_m68k::M68kDebugRegisters;
 
 pub fn parse_u32_input(value: &str) -> Option<u32> {
     let trimmed = value.trim();

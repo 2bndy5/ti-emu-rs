@@ -1,7 +1,9 @@
 use std::{fs, path::PathBuf, process};
 
 use clap::{Parser, ValueHint};
-use m68k_emu::assembler::{AssemblerError, assemble_program, flatten_sparse_image, parse_origin_arg};
+use m68k_emu::assembler::{
+    AssemblerError, assemble_program, flatten_sparse_image, parse_origin_arg,
+};
 use thiserror::Error;
 
 const AFTER_HELP: &str = "Supported statements:

@@ -26,7 +26,11 @@ fn run() -> Result<(), CliError> {
             path: output.clone(),
             source,
         })?;
-        println!("wrote {} lines to {}", assembly.lines().count(), output.display());
+        println!(
+            "wrote {} lines to {}",
+            assembly.lines().count(),
+            output.display()
+        );
     } else {
         print!("{assembly}");
     }
@@ -37,7 +41,9 @@ fn run() -> Result<(), CliError> {
 #[derive(Debug, Parser)]
 #[command(name = "disassemble")]
 #[command(about = "Tiny M68k test disassembler")]
-#[command(after_help = "Unknown bytes are emitted as DC.B lines so the output stays reassemblable.")]
+#[command(
+    after_help = "Unknown bytes are emitted as DC.B lines so the output stays reassemblable."
+)]
 struct Cli {
     #[arg(value_name = "INPUT", value_hint = ValueHint::FilePath)]
     input: PathBuf,

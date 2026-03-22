@@ -3,7 +3,11 @@ use crate::assembler;
 use crate::{M68kBus, M68kCore, M68kDebugRegisters, M68kError};
 
 extern crate std;
-use std::{string::{String, ToString}, vec, vec::Vec};
+use std::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 pub(crate) struct TestDebugProbe;
 impl M68kDebugProbe for TestDebugProbe {

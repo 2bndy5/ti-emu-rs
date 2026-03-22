@@ -2,7 +2,24 @@ use crate::{M68k, M68kBus, M68kDebugProbe, M68kError};
 
 use crate::emulator::instructions::BitOperation;
 
-use super::super::{DecodedInstruction, EffectiveAddress};
+use super::super::{DecodedInstruction, EffectiveAddress, OperandSize};
+use super::{LOW_BYTE_MASK, OpcodeWord, decode_standard_size, opcode_matches};
+
+const MOVE_BYTE_IMMEDIATE_OPCODE: u16 = 0x13fc;
+const ORI_TO_CCR_OPCODE: u16 = 0x003c;
+const ANDI_TO_CCR_OPCODE: u16 = 0x023c;
+const EORI_TO_CCR_OPCODE: u16 = 0x0a3c;
+const ORI_TO_SR_OPCODE: u16 = 0x007c;
+const ANDI_TO_SR_OPCODE: u16 = 0x027c;
+const EORI_TO_SR_OPCODE: u16 = 0x0a7c;
+const IMMEDIATE_OP_MASK: u16 = 0xff00;
+const ORI_PATTERN: u16 = 0x0000;
+const ANDI_PATTERN: u16 = 0x0200;
+const SUBI_PATTERN: u16 = 0x0400;
+const ADDI_PATTERN: u16 = 0x0600;
+const BIT_IMMEDIATE_PATTERN: u16 = 0x0800;
+const EORI_PATTERN: u16 = 0x0a00;
+const CMPI_PATTERN: u16 = 0x0c00;
 
 pub(crate) fn decode<T>(
     cpu: &mut M68k<T>,
@@ -13,20 +30,34 @@ where
     T: M68kDebugProbe,
 {
     match opcode {
-        0x13fc => Some(decode_move_byte_immediate(cpu, bus)),
-        0x003c => Some(decode_ori_ccr(cpu, bus)),
-        0x023c => Some(decode_andi_ccr(cpu, bus)),
-        0x0a3c => Some(decode_eori_ccr(cpu, bus)),
-        0x007c => Some(decode_ori_sr(cpu, bus)),
-        0x027c => Some(decode_andi_sr(cpu, bus)),
-        0x0a7c => Some(decode_eori_sr(cpu, bus)),
-        _ if (opcode & 0xff00) == 0x0000 => Some(decode_ori(cpu, bus, opcode)),
-        _ if (opcode & 0xff00) == 0x0200 => Some(decode_andi(cpu, bus, opcode)),
-        _ if (opcode & 0xff00) == 0x0600 => Some(decode_addi(cpu, bus, opcode)),
-        _ if (opcode & 0xff00) == 0x0400 => Some(decode_subi(cpu, bus, opcode)),
-        _ if (opcode & 0xff00) == 0x0a00 => Some(decode_eori(cpu, bus, opcode)),
-        _ if (opcode & 0xff00) == 0x0c00 => Some(decode_cmpi(cpu, bus, opcode)),
-        _ if (opcode & 0xff00) == 0x0800 => Some(decode_bit_immediate(cpu, bus, opcode)),
+        MOVE_BYTE_IMMEDIATE_OPCODE => Some(decode_move_byte_immediate(cpu, bus)),
+        ORI_TO_CCR_OPCODE => Some(decode_ori_ccr(cpu, bus)),
+        ANDI_TO_CCR_OPCODE => Some(decode_andi_ccr(cpu, bus)),
+        EORI_TO_CCR_OPCODE => Some(decode_eori_ccr(cpu, bus)),
+        ORI_TO_SR_OPCODE => Some(decode_ori_sr(cpu, bus)),
+        ANDI_TO_SR_OPCODE => Some(decode_andi_sr(cpu, bus)),
+        EORI_TO_SR_OPCODE => Some(decode_eori_sr(cpu, bus)),
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, ORI_PATTERN) => {
+            Some(decode_ori(cpu, bus, opcode))
+        }
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, ANDI_PATTERN) => {
+            Some(decode_andi(cpu, bus, opcode))
+        }
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, ADDI_PATTERN) => {
+            Some(decode_addi(cpu, bus, opcode))
+        }
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, SUBI_PATTERN) => {
+            Some(decode_subi(cpu, bus, opcode))
+        }
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, EORI_PATTERN) => {
+            Some(decode_eori(cpu, bus, opcode))
+        }
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, CMPI_PATTERN) => {
+            Some(decode_cmpi(cpu, bus, opcode))
+        }
+        _ if opcode_matches(opcode, IMMEDIATE_OP_MASK, BIT_IMMEDIATE_PATTERN) => {
+            Some(decode_bit_immediate(cpu, bus, opcode))
+        }
         _ => None,
     }
 }
@@ -38,7 +69,7 @@ fn decode_ori_ccr<T>(
 where
     T: M68kDebugProbe,
 {
-    let value = (cpu.fetch_extension_word(bus)? & 0x00ff) as u8;
+    let value = (cpu.fetch_extension_word(bus)? & LOW_BYTE_MASK) as u8;
     Ok(DecodedInstruction::OriImmediateCcr(value))
 }
 
@@ -49,7 +80,7 @@ fn decode_andi_ccr<T>(
 where
     T: M68kDebugProbe,
 {
-    let value = (cpu.fetch_extension_word(bus)? & 0x00ff) as u8;
+    let value = (cpu.fetch_extension_word(bus)? & LOW_BYTE_MASK) as u8;
     Ok(DecodedInstruction::AndiImmediateCcr(value))
 }
 
@@ -60,7 +91,7 @@ fn decode_eori_ccr<T>(
 where
     T: M68kDebugProbe,
 {
-    let value = (cpu.fetch_extension_word(bus)? & 0x00ff) as u8;
+    let value = (cpu.fetch_extension_word(bus)? & LOW_BYTE_MASK) as u8;
     Ok(DecodedInstruction::EoriImmediateCcr(value))
 }
 
@@ -117,11 +148,13 @@ fn decode_ori<T>(
 where
     T: M68kDebugProbe,
 {
-    let size = match M68k::<T>::decode_size(opcode) {
-        Some(s) => s,
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_immediate_size(op) {
+        Some(size) => size,
         None => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let (mode, reg) = M68k::<T>::extract_mode_and_register(opcode);
+    let mode = op.mode();
+    let reg = op.reg();
     let value = cpu.fetch_immediate_value(bus, size)?;
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -149,11 +182,13 @@ fn decode_andi<T>(
 where
     T: M68kDebugProbe,
 {
-    let size = match M68k::<T>::decode_size(opcode) {
-        Some(s) => s,
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_immediate_size(op) {
+        Some(size) => size,
         None => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let (mode, reg) = M68k::<T>::extract_mode_and_register(opcode);
+    let mode = op.mode();
+    let reg = op.reg();
     let value = cpu.fetch_immediate_value(bus, size)?;
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -181,11 +216,13 @@ fn decode_addi<T>(
 where
     T: M68kDebugProbe,
 {
-    let size = match M68k::<T>::decode_size(opcode) {
-        Some(s) => s,
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_immediate_size(op) {
+        Some(size) => size,
         None => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let (mode, reg) = M68k::<T>::extract_mode_and_register(opcode);
+    let mode = op.mode();
+    let reg = op.reg();
     let value = cpu.fetch_immediate_value(bus, size)?;
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -213,11 +250,13 @@ fn decode_subi<T>(
 where
     T: M68kDebugProbe,
 {
-    let size = match M68k::<T>::decode_size(opcode) {
-        Some(s) => s,
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_immediate_size(op) {
+        Some(size) => size,
         None => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let (mode, reg) = M68k::<T>::extract_mode_and_register(opcode);
+    let mode = op.mode();
+    let reg = op.reg();
     let value = cpu.fetch_immediate_value(bus, size)?;
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -245,11 +284,13 @@ fn decode_eori<T>(
 where
     T: M68kDebugProbe,
 {
-    let size = match M68k::<T>::decode_size(opcode) {
-        Some(s) => s,
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_immediate_size(op) {
+        Some(size) => size,
         None => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let (mode, reg) = M68k::<T>::extract_mode_and_register(opcode);
+    let mode = op.mode();
+    let reg = op.reg();
     let value = cpu.fetch_immediate_value(bus, size)?;
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -277,11 +318,13 @@ fn decode_cmpi<T>(
 where
     T: M68kDebugProbe,
 {
-    let size = match M68k::<T>::decode_size(opcode) {
-        Some(s) => s,
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_immediate_size(op) {
+        Some(size) => size,
         None => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let (mode, reg) = M68k::<T>::extract_mode_and_register(opcode);
+    let mode = op.mode();
+    let reg = op.reg();
     let value = cpu.fetch_immediate_value(bus, size)?;
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -309,16 +352,17 @@ fn decode_bit_immediate<T>(
 where
     T: M68kDebugProbe,
 {
-    let operation = match (opcode >> 6) & 0x03 {
+    let op = OpcodeWord::from_bits(opcode);
+    let operation = match op.size_code() {
         0 => BitOperation::Test,
         1 => BitOperation::Change,
         2 => BitOperation::Clear,
         3 => BitOperation::Set,
         _ => return Ok(DecodedInstruction::Illegal(opcode)),
     };
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
-    let bit_number = (cpu.fetch_extension_word(bus)? & 0x00ff) as u8;
+    let mode = op.mode();
+    let reg = op.reg();
+    let bit_number = (cpu.fetch_extension_word(bus)? & LOW_BYTE_MASK) as u8;
     let dest = match cpu.decode_ea_field(bus, mode, reg, super::super::OperandSize::Byte) {
         Ok(ea) => ea,
         Err(_) => return Ok(DecodedInstruction::Illegal(opcode)),
@@ -365,4 +409,8 @@ where
         bit_number,
         dest,
     })
+}
+
+fn decode_immediate_size(opcode: OpcodeWord) -> Option<OperandSize> {
+    decode_standard_size(opcode.size_code())
 }

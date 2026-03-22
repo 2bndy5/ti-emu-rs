@@ -53,6 +53,7 @@ export def "nur test" [
         --no-report,
         --color,
         always,
+        --lib,
     ]
     if (not $no_features) {
         $cmd = $cmd | append "--all-features"

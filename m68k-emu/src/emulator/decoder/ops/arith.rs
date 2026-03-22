@@ -1,6 +1,43 @@
 use crate::{M68k, M68kBus, M68kDebugProbe, M68kError};
 
 use super::super::{DecodedInstruction, EffectiveAddress, OperandSize};
+use super::{
+    DIRECTION_BIT, OpcodeWord, QUICK_IMMEDIATE_EIGHT, REGISTER_MEMORY_FORM_BIT,
+    decode_standard_size, opcode_matches,
+};
+
+const CHK_MASK: u16 = 0xf1c0;
+const CHK_PATTERN: u16 = 0x4180;
+const SBCD_MASK: u16 = 0xf1f0;
+const SBCD_PATTERN: u16 = 0x8100;
+const SUBX_MASK: u16 = 0xf130;
+const SUBX_PATTERN: u16 = 0x9100;
+const SUB_PRIMARY_MASK: u16 = 0xf000;
+const SUB_PRIMARY_PATTERN: u16 = 0x9000;
+const ABCD_MASK: u16 = 0xf1f0;
+const ABCD_PATTERN: u16 = 0xc100;
+const ADDX_MASK: u16 = 0xf130;
+const ADDX_PATTERN: u16 = 0xd100;
+const ADD_PRIMARY_MASK: u16 = 0xf000;
+const ADD_PRIMARY_PATTERN: u16 = 0xd000;
+const MUL_AND_PRIMARY_MASK: u16 = 0xf000;
+const MUL_AND_PRIMARY_PATTERN: u16 = 0xc000;
+const DIV_OR_PRIMARY_MASK: u16 = 0xf000;
+const DIV_OR_PRIMARY_PATTERN: u16 = 0x8000;
+const ADDQ_SUBQ_PRIMARY_MASK: u16 = 0xf000;
+const ADDQ_SUBQ_PRIMARY_PATTERN: u16 = 0x5000;
+const CMP_PRIMARY_MASK: u16 = 0xf000;
+const CMP_PRIMARY_PATTERN: u16 = 0xb000;
+const EOR_DIRECTION_BIT: u16 = 0x0100;
+const EOR_DEST_MODE_MASK: u16 = 0x0038;
+const EOR_ADDR_REG_DEST_PATTERN: u16 = 0x0008;
+const CMPM_MASK: u16 = 0xf138;
+const CMPM_PATTERN: u16 = 0xb108;
+const ADDRESS_OPMODE_WORD: u8 = 3;
+const ADDRESS_OPMODE_LONG: u8 = 7;
+const EA_DEST_OPMODE_BYTE: u8 = 4;
+const EA_DEST_OPMODE_WORD: u8 = 5;
+const EA_DEST_OPMODE_LONG: u8 = 6;
 
 pub(crate) fn decode<T>(
     cpu: &mut M68k<T>,
@@ -10,48 +47,60 @@ pub(crate) fn decode<T>(
 where
     T: M68kDebugProbe,
 {
+    let op = OpcodeWord::from_bits(opcode);
     match opcode {
-        _ if (opcode & 0xf1c0) == 0x4180 => Some(Ok(decode_chk(cpu, bus, opcode))),
-        _ if (opcode & 0xf1f0) == 0x8100 => Some(Ok(decode_sbcd(opcode))),
-        _ if (opcode & 0xf130) == 0x9100 => Some(Ok(decode_subx(opcode))),
-        _ if (opcode & 0xf000) == 0x9000 => Some(Ok(decode_sub_family(cpu, bus, opcode))),
-        _ if (opcode & 0xf1f0) == 0xc100 => Some(Ok(decode_abcd(opcode))),
-        _ if (opcode & 0xf130) == 0xd100 => Some(Ok(decode_addx(opcode))),
-        _ if (opcode & 0xf000) == 0xd000 => Some(Ok(decode_add_family(cpu, bus, opcode))),
-        _ if (opcode & 0xf000) == 0xc000 && matches!(((opcode >> 6) & 0x07) as u8, 3 | 7) => {
+        _ if opcode_matches(opcode, CHK_MASK, CHK_PATTERN) => {
+            Some(Ok(decode_chk(cpu, bus, opcode)))
+        }
+        _ if opcode_matches(opcode, SBCD_MASK, SBCD_PATTERN) => Some(Ok(decode_sbcd(opcode))),
+        _ if opcode_matches(opcode, SUBX_MASK, SUBX_PATTERN) => Some(Ok(decode_subx(opcode))),
+        _ if opcode_matches(opcode, SUB_PRIMARY_MASK, SUB_PRIMARY_PATTERN) => {
+            Some(Ok(decode_sub_family(cpu, bus, opcode)))
+        }
+        _ if opcode_matches(opcode, ABCD_MASK, ABCD_PATTERN) => Some(Ok(decode_abcd(opcode))),
+        _ if opcode_matches(opcode, ADDX_MASK, ADDX_PATTERN) => Some(Ok(decode_addx(opcode))),
+        _ if opcode_matches(opcode, ADD_PRIMARY_MASK, ADD_PRIMARY_PATTERN) => {
+            Some(Ok(decode_add_family(cpu, bus, opcode)))
+        }
+        _ if opcode_matches(opcode, MUL_AND_PRIMARY_MASK, MUL_AND_PRIMARY_PATTERN)
+            && matches!(op.op_mode(), 3 | 7) =>
+        {
             Some(Ok(decode_mul(cpu, bus, opcode)))
         }
-        _ if (opcode & 0xf000) == 0xc000
-            && ((opcode >> 6) & 0x07) != 3
-            && ((opcode >> 6) & 0x07) != 7 =>
+        _ if opcode_matches(opcode, MUL_AND_PRIMARY_MASK, MUL_AND_PRIMARY_PATTERN)
+            && !matches!(op.op_mode(), 3 | 7) =>
         {
             Some(Ok(decode_and(cpu, bus, opcode)))
         }
-        _ if (opcode & 0xf000) == 0x8000 && matches!(((opcode >> 6) & 0x07) as u8, 3 | 7) => {
+        _ if opcode_matches(opcode, DIV_OR_PRIMARY_MASK, DIV_OR_PRIMARY_PATTERN)
+            && matches!(op.op_mode(), 3 | 7) =>
+        {
             Some(Ok(decode_div(cpu, bus, opcode)))
         }
-        _ if (opcode & 0xf000) == 0x8000
-            && ((opcode >> 6) & 0x07) != 3
-            && ((opcode >> 6) & 0x07) != 7 =>
+        _ if opcode_matches(opcode, DIV_OR_PRIMARY_MASK, DIV_OR_PRIMARY_PATTERN)
+            && !matches!(op.op_mode(), 3 | 7) =>
         {
             Some(Ok(decode_or(cpu, bus, opcode)))
         }
-        _ if (opcode & 0xf000) == 0x5000 => Some(Ok(decode_addq_subq(cpu, bus, opcode))),
-        _ if (opcode & 0xf000) == 0xb000
-            && (opcode & 0x0100) != 0
-            && ((opcode >> 6) & 0x07) >= 4
-            && ((opcode >> 6) & 0x07) <= 6
-            && (opcode & 0x0038) != 0x0008 =>
+        _ if opcode_matches(opcode, ADDQ_SUBQ_PRIMARY_MASK, ADDQ_SUBQ_PRIMARY_PATTERN) => {
+            Some(Ok(decode_addq_subq(cpu, bus, opcode)))
+        }
+        _ if opcode_matches(opcode, CMP_PRIMARY_MASK, CMP_PRIMARY_PATTERN)
+            && (opcode & EOR_DIRECTION_BIT) != 0
+            && (4..=6).contains(&op.op_mode())
+            && (opcode & EOR_DEST_MODE_MASK) != EOR_ADDR_REG_DEST_PATTERN =>
         {
             Some(Ok(decode_eor(cpu, bus, opcode)))
         }
-        _ if (opcode & 0xf000) == 0xb000 && matches!(((opcode >> 6) & 0x07) as u8, 3 | 7) => {
+        _ if opcode_matches(opcode, CMP_PRIMARY_MASK, CMP_PRIMARY_PATTERN)
+            && matches!(op.op_mode(), 3 | 7) =>
+        {
             Some(Ok(decode_cmpa(cpu, bus, opcode)))
         }
-        _ if (opcode & 0xf138) == 0xb108 => Some(Ok(decode_cmpm(opcode))),
-        _ if (opcode & 0xf000) == 0xb000
-            && (opcode & 0x0100) == 0
-            && ((opcode >> 6) & 0x07) <= 2 =>
+        _ if opcode_matches(opcode, CMPM_MASK, CMPM_PATTERN) => Some(Ok(decode_cmpm(opcode))),
+        _ if opcode_matches(opcode, CMP_PRIMARY_MASK, CMP_PRIMARY_PATTERN)
+            && (opcode & EOR_DIRECTION_BIT) == 0
+            && op.op_mode() <= 2 =>
         {
             Some(Ok(decode_cmp(cpu, bus, opcode)))
         }
@@ -63,9 +112,10 @@ fn decode_chk<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Decod
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let mode = op.mode();
+    let reg = op.reg();
     let source = match cpu.decode_ea_field(bus, mode, reg, OperandSize::Word) {
         Ok(ea) => ea,
         Err(_) => return DecodedInstruction::Illegal(opcode),
@@ -79,50 +129,50 @@ where
 }
 
 fn decode_abcd(opcode: u16) -> DecodedInstruction {
+    let op = OpcodeWord::from_bits(opcode);
     DecodedInstruction::Abcd {
-        source_reg: (opcode & 0x07) as usize,
-        dest_reg: ((opcode >> 9) & 0x07) as usize,
-        memory: (opcode & 0x0008) != 0,
+        source_reg: op.reg() as usize,
+        dest_reg: op.x_reg() as usize,
+        memory: (opcode & REGISTER_MEMORY_FORM_BIT) != 0,
     }
 }
 
 fn decode_sbcd(opcode: u16) -> DecodedInstruction {
+    let op = OpcodeWord::from_bits(opcode);
     DecodedInstruction::Sbcd {
-        source_reg: (opcode & 0x07) as usize,
-        dest_reg: ((opcode >> 9) & 0x07) as usize,
-        memory: (opcode & 0x0008) != 0,
+        source_reg: op.reg() as usize,
+        dest_reg: op.x_reg() as usize,
+        memory: (opcode & REGISTER_MEMORY_FORM_BIT) != 0,
     }
 }
 
 fn decode_addx(opcode: u16) -> DecodedInstruction {
-    let size = match (opcode >> 6) & 0x03 {
-        0 => OperandSize::Byte,
-        1 => OperandSize::Word,
-        2 => OperandSize::Long,
-        _ => return DecodedInstruction::Illegal(opcode),
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_standard_size(op.size_code()) {
+        Some(size) => size,
+        None => return DecodedInstruction::Illegal(opcode),
     };
 
     DecodedInstruction::Addx {
-        source_reg: (opcode & 0x07) as usize,
-        dest_reg: ((opcode >> 9) & 0x07) as usize,
+        source_reg: op.reg() as usize,
+        dest_reg: op.x_reg() as usize,
         size,
-        memory: (opcode & 0x0008) != 0,
+        memory: (opcode & REGISTER_MEMORY_FORM_BIT) != 0,
     }
 }
 
 fn decode_subx(opcode: u16) -> DecodedInstruction {
-    let size = match (opcode >> 6) & 0x03 {
-        0 => OperandSize::Byte,
-        1 => OperandSize::Word,
-        2 => OperandSize::Long,
-        _ => return DecodedInstruction::Illegal(opcode),
+    let op = OpcodeWord::from_bits(opcode);
+    let size = match decode_standard_size(op.size_code()) {
+        Some(size) => size,
+        None => return DecodedInstruction::Illegal(opcode),
     };
 
     DecodedInstruction::Subx {
-        source_reg: (opcode & 0x07) as usize,
-        dest_reg: ((opcode >> 9) & 0x07) as usize,
+        source_reg: op.reg() as usize,
+        dest_reg: op.x_reg() as usize,
         size,
-        memory: (opcode & 0x0008) != 0,
+        memory: (opcode & REGISTER_MEMORY_FORM_BIT) != 0,
     }
 }
 
@@ -130,12 +180,13 @@ fn decode_sub_family<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
-    if opmode == 3 || opmode == 7 {
-        let size = if opmode == 3 {
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
+    if opmode == ADDRESS_OPMODE_WORD || opmode == ADDRESS_OPMODE_LONG {
+        let size = if opmode == ADDRESS_OPMODE_WORD {
             OperandSize::Word
         } else {
             OperandSize::Long
@@ -152,9 +203,9 @@ where
     }
     if (4..=6).contains(&opmode) {
         let size = match opmode {
-            4 => OperandSize::Byte,
-            5 => OperandSize::Word,
-            6 => OperandSize::Long,
+            EA_DEST_OPMODE_BYTE => OperandSize::Byte,
+            EA_DEST_OPMODE_WORD => OperandSize::Word,
+            EA_DEST_OPMODE_LONG => OperandSize::Long,
             _ => return DecodedInstruction::Illegal(opcode),
         };
         let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
@@ -186,11 +237,9 @@ where
             size,
         };
     }
-    let size = match opmode {
-        0 => OperandSize::Byte,
-        1 => OperandSize::Word,
-        2 => OperandSize::Long,
-        _ => return DecodedInstruction::Illegal(opcode),
+    let size = match decode_standard_size(opmode) {
+        Some(size) => size,
+        None => return DecodedInstruction::Illegal(opcode),
     };
     let source = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -220,12 +269,13 @@ fn decode_add_family<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
-    if opmode == 3 || opmode == 7 {
-        let size = if opmode == 3 {
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
+    if opmode == ADDRESS_OPMODE_WORD || opmode == ADDRESS_OPMODE_LONG {
+        let size = if opmode == ADDRESS_OPMODE_WORD {
             OperandSize::Word
         } else {
             OperandSize::Long
@@ -242,9 +292,9 @@ where
     }
     if (4..=6).contains(&opmode) {
         let size = match opmode {
-            4 => OperandSize::Byte,
-            5 => OperandSize::Word,
-            6 => OperandSize::Long,
+            EA_DEST_OPMODE_BYTE => OperandSize::Byte,
+            EA_DEST_OPMODE_WORD => OperandSize::Word,
+            EA_DEST_OPMODE_LONG => OperandSize::Long,
             _ => return DecodedInstruction::Illegal(opcode),
         };
         let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
@@ -276,11 +326,9 @@ where
             size,
         };
     }
-    let size = match opmode {
-        0 => OperandSize::Byte,
-        1 => OperandSize::Word,
-        2 => OperandSize::Long,
-        _ => return DecodedInstruction::Illegal(opcode),
+    let size = match decode_standard_size(opmode) {
+        Some(size) => size,
+        None => return DecodedInstruction::Illegal(opcode),
     };
     let source = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
@@ -310,10 +358,11 @@ fn decode_mul<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Decod
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
     let source = match cpu.decode_ea_field(bus, mode, reg, OperandSize::Word) {
         Ok(ea) => ea,
         Err(_) => return DecodedInstruction::Illegal(opcode),
@@ -334,10 +383,11 @@ fn decode_and<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Decod
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
 
     if (4..=6).contains(&opmode) {
         let size = match opmode {
@@ -410,10 +460,11 @@ fn decode_div<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Decod
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
     let source = match cpu.decode_ea_field(bus, mode, reg, OperandSize::Word) {
         Ok(ea) => ea,
         Err(_) => return DecodedInstruction::Illegal(opcode),
@@ -510,16 +561,15 @@ fn decode_addq_subq<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) ->
 where
     T: M68kDebugProbe,
 {
-    let imm = ((opcode >> 9) & 0x07) as u32;
-    let value = if imm == 0 { 8 } else { imm };
-    let size = match (opcode >> 6) & 0x03 {
-        0 => OperandSize::Byte,
-        1 => OperandSize::Word,
-        2 => OperandSize::Long,
-        _ => return DecodedInstruction::Illegal(opcode),
+    let op = OpcodeWord::from_bits(opcode);
+    let imm = op.x_reg() as u32;
+    let value = if imm == 0 { QUICK_IMMEDIATE_EIGHT } else { imm };
+    let size = match decode_standard_size(op.size_code()) {
+        Some(size) => size,
+        None => return DecodedInstruction::Illegal(opcode),
     };
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let mode = op.mode();
+    let reg = op.reg();
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
         Ok(ea) => ea,
         Err(_) => return DecodedInstruction::Illegal(opcode),
@@ -537,7 +587,7 @@ where
         return DecodedInstruction::Illegal(opcode);
     }
 
-    if (opcode & 0x0100) == 0 {
+    if (opcode & DIRECTION_BIT) == 0 {
         DecodedInstruction::AddqImmediate { value, dest, size }
     } else {
         DecodedInstruction::SubqImmediate { value, dest, size }
@@ -548,14 +598,15 @@ fn decode_eor<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Decod
 where
     T: M68kDebugProbe,
 {
-    let source_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let source_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
     let size = match opmode {
-        4 => OperandSize::Byte,
-        5 => OperandSize::Word,
-        6 => OperandSize::Long,
+        EA_DEST_OPMODE_BYTE => OperandSize::Byte,
+        EA_DEST_OPMODE_WORD => OperandSize::Word,
+        EA_DEST_OPMODE_LONG => OperandSize::Long,
         _ => return DecodedInstruction::Illegal(opcode),
     };
     let dest = match cpu.decode_ea_field(bus, mode, reg, size) {
@@ -592,13 +643,14 @@ fn decode_cmpa<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Deco
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
     let size = match opmode {
-        3 => OperandSize::Word,
-        7 => OperandSize::Long,
+        ADDRESS_OPMODE_WORD => OperandSize::Word,
+        ADDRESS_OPMODE_LONG => OperandSize::Long,
         _ => return DecodedInstruction::Illegal(opcode),
     };
     let source = match cpu.decode_ea_field(bus, mode, reg, size) {
@@ -614,13 +666,12 @@ where
 }
 
 fn decode_cmpm(opcode: u16) -> DecodedInstruction {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let source_reg = (opcode & 0x07) as usize;
-    let size = match (opcode >> 6) & 0x03 {
-        0 => OperandSize::Byte,
-        1 => OperandSize::Word,
-        2 => OperandSize::Long,
-        _ => return DecodedInstruction::Illegal(opcode),
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let source_reg = op.reg() as usize;
+    let size = match decode_standard_size(op.size_code()) {
+        Some(size) => size,
+        None => return DecodedInstruction::Illegal(opcode),
     };
     DecodedInstruction::Cmpm {
         source_reg,
@@ -633,10 +684,11 @@ fn decode_cmp<T>(cpu: &mut M68k<T>, bus: &mut dyn M68kBus, opcode: u16) -> Decod
 where
     T: M68kDebugProbe,
 {
-    let dest_reg = ((opcode >> 9) & 0x07) as usize;
-    let opmode = ((opcode >> 6) & 0x07) as u8;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let op = OpcodeWord::from_bits(opcode);
+    let dest_reg = op.x_reg() as usize;
+    let opmode = op.op_mode();
+    let mode = op.mode();
+    let reg = op.reg();
     let size = match opmode {
         0 => OperandSize::Byte,
         1 => OperandSize::Word,

@@ -2,8 +2,8 @@
 
 extern crate std;
 
-use std::{collections::BTreeMap, string::String, vec::Vec};
 use std::{borrow::ToOwned, vec};
+use std::{collections::BTreeMap, string::String, vec::Vec};
 
 use thiserror::Error;
 
@@ -145,10 +145,10 @@ fn first_pass_labels(
         }
 
         let (label, rest) = split_label(cleaned)?;
-        if let Some(name) = label {
-            if labels.insert(name.clone(), pc).is_some() {
-                return Err(AssemblerError::DuplicateLabel(name));
-            }
+        if let Some(name) = label
+            && labels.insert(name.clone(), pc).is_some()
+        {
+            return Err(AssemblerError::DuplicateLabel(name));
         }
 
         let statement = rest.trim();
@@ -303,7 +303,10 @@ fn split_label(line: &str) -> Result<(Option<String>, &str), AssemblerError> {
     if label.trim().is_empty() {
         return Err(AssemblerError::EmptyLabel);
     }
-    Ok((Some(label.trim().to_ascii_uppercase()), &rest_with_colon[1..]))
+    Ok((
+        Some(label.trim().to_ascii_uppercase()),
+        &rest_with_colon[1..],
+    ))
 }
 
 fn parse_address_long(value: &str) -> Result<u32, AssemblerError> {

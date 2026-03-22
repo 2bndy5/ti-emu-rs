@@ -3,6 +3,12 @@ use crate::{M68k, M68kBus, M68kDebugProbe, M68kError};
 use crate::emulator::instructions::BitOperation;
 
 use super::super::{DecodedInstruction, EffectiveAddress, OperandSize};
+use super::{OpcodeWord, opcode_matches};
+
+const MOVEP_MASK: u16 = 0xf138;
+const MOVEP_PATTERN: u16 = 0x0108;
+const DYNAMIC_BIT_OP_MASK: u16 = 0xf100;
+const DYNAMIC_BIT_OP_PATTERN: u16 = 0x0100;
 
 pub(crate) fn decode<T>(
     cpu: &mut M68k<T>,
@@ -13,8 +19,10 @@ where
     T: M68kDebugProbe,
 {
     match opcode {
-        _ if (opcode & 0xf138) == 0x0108 => None,
-        _ if (opcode & 0xf100) == 0x0100 => Some(Ok(decode_dynamic_bit_op(cpu, bus, opcode))),
+        _ if opcode_matches(opcode, MOVEP_MASK, MOVEP_PATTERN) => None,
+        _ if opcode_matches(opcode, DYNAMIC_BIT_OP_MASK, DYNAMIC_BIT_OP_PATTERN) => {
+            Some(Ok(decode_dynamic_bit_op(cpu, bus, opcode)))
+        }
         _ => None,
     }
 }
@@ -27,16 +35,17 @@ fn decode_dynamic_bit_op<T>(
 where
     T: M68kDebugProbe,
 {
-    let operation = match (opcode >> 6) & 0x03 {
+    let op = OpcodeWord::from_bits(opcode);
+    let operation = match op.size_code() {
         0 => BitOperation::Test,
         1 => BitOperation::Change,
         2 => BitOperation::Clear,
         3 => BitOperation::Set,
         _ => return DecodedInstruction::Illegal(opcode),
     };
-    let bit_reg = ((opcode >> 9) & 0x07) as usize;
-    let mode = ((opcode >> 3) & 0x07) as u8;
-    let reg = (opcode & 0x07) as u8;
+    let bit_reg = op.x_reg() as usize;
+    let mode = op.mode();
+    let reg = op.reg();
     let dest = match cpu.decode_ea_field(bus, mode, reg, OperandSize::Byte) {
         Ok(ea) => ea,
         Err(_) => return DecodedInstruction::Illegal(opcode),

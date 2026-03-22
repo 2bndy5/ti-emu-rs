@@ -209,17 +209,6 @@ where
         }
     }
 
-    /// Decodes operand size from opcode bits 7-6.
-    /// Returns None if bits contain invalid value (should return Illegal).
-    fn decode_size(opcode: u16) -> Option<OperandSize> {
-        match (opcode >> 6) & 0x03 {
-            0 => Some(OperandSize::Byte),
-            1 => Some(OperandSize::Word),
-            2 => Some(OperandSize::Long),
-            _ => None,
-        }
-    }
-
     /// Fetches immediate value from bus, masked to size.
     fn fetch_immediate_value(
         &mut self,
@@ -231,13 +220,6 @@ where
             OperandSize::Word => Ok(self.fetch_extension_word(bus)? as u32),
             OperandSize::Long => self.fetch_extension_long(bus),
         }
-    }
-
-    /// Extracts mode (bits 5-3) and register (bits 2-0) from opcode.
-    fn extract_mode_and_register(opcode: u16) -> (u8, u8) {
-        let mode = ((opcode >> 3) & 0x07) as u8;
-        let reg = (opcode & 0x07) as u8;
-        (mode, reg)
     }
 
     /// Applies a PC-relative branch if the condition is true.

@@ -5,11 +5,7 @@ extern crate std;
 use std::vec;
 
 use super::test_fixtures::{
-    TestBus,
-    TestM68k,
-    assemble_program,
-    run_trace_in_house,
-    set_snapshot_sr,
+    TestBus, TestM68k, assemble_program, run_trace_in_house, set_snapshot_sr,
 };
 
 #[test]
@@ -39,8 +35,14 @@ fn assembler_encodes_move_clr_and_bra_with_labels() {
         memory[address as usize] = value;
     }
 
-    assert_eq!(&memory[0x0100..0x0108], &[0x13, 0xfc, 0x00, 0x7a, 0x00, 0x00, 0x02, 0x10]);
-    assert_eq!(&memory[0x0108..0x010e], &[0x42, 0x39, 0x00, 0x00, 0x02, 0x11]);
+    assert_eq!(
+        &memory[0x0100..0x0108],
+        &[0x13, 0xfc, 0x00, 0x7a, 0x00, 0x00, 0x02, 0x10]
+    );
+    assert_eq!(
+        &memory[0x0108..0x010e],
+        &[0x42, 0x39, 0x00, 0x00, 0x02, 0x11]
+    );
     assert_eq!(&memory[0x010e..0x0110], &[0x60, 0xf0]);
 }
 

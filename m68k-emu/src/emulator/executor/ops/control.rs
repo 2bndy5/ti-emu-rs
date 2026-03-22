@@ -625,6 +625,21 @@ where
             return Ok(ILLEGAL_ENTRY_CYCLES);
         }
     };
+
+    // JSR faults on an odd target instruction fetch before mutating the stack.
+    let _ = cpu.read_aligned16(bus, target).map_err(|error| match error {
+        M68kError::CpuAddressError {
+            address,
+            access_size,
+            ..
+        } => M68kError::CpuAddressError {
+            address,
+            access_size,
+            operation: "fetch-word",
+        },
+        other => other,
+    })?;
+
     let return_pc = cpu.state.registers.pc;
     cpu.push32(bus, return_pc)?;
     cpu.state.registers.pc = target;

@@ -257,10 +257,11 @@ where
     let result = decimal_to_bcd_byte(if carry { (sum - 100) as u8 } else { sum as u8 });
 
     cpu.state.sr.negative = (result & 0x80) != 0;
+    // Z flag is cleared if result is non-zero
     if result != 0 {
         cpu.state.sr.zero = false;
     }
-    cpu.state.sr.overflow = false;
+    // V flag is unchanged for ABCD
     cpu.state.sr.carry = carry;
     cpu.state.sr.extend = carry;
 
@@ -289,7 +290,7 @@ where
     if result != 0 {
         cpu.state.sr.zero = false;
     }
-    cpu.state.sr.overflow = false;
+    // V flag is unchanged for SBCD
     cpu.state.sr.carry = borrow;
     cpu.state.sr.extend = borrow;
 
@@ -453,9 +454,31 @@ where
     T: M68kDebugProbe,
 {
     let source = cpu.read_data_reg_sized(source_reg, size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size).map_err(|error| {
+        match error {
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation,
+            } => {
+                let tagged = match operation {
+                    "modify-read-index" => "modify-read-add-dn-ea-index",
+                    "modify-read-displace" => "modify-read-add-dn-ea-displace",
+                    "modify-read-abs-short" => "modify-read-add-dn-ea-abs-short",
+                    "modify-read-abs-long" => "modify-read-add-dn-ea-abs-long",
+                    _ => "modify-read-add-dn-ea",
+                };
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: tagged,
+                }
+            }
+            other => other,
+        }
+    })?;
     let result = dest_value.wrapping_add(source);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_flags_add(source, dest_value, result, size);
     Ok(ADD_CYCLES)
 }
@@ -506,9 +529,31 @@ where
     T: M68kDebugProbe,
 {
     let source = cpu.read_data_reg_sized(source_reg, size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size).map_err(|error| {
+        match error {
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation,
+            } => {
+                let tagged = match operation {
+                    "modify-read-index" => "modify-read-sub-dn-ea-index",
+                    "modify-read-displace" => "modify-read-sub-dn-ea-displace",
+                    "modify-read-abs-short" => "modify-read-sub-dn-ea-abs-short",
+                    "modify-read-abs-long" => "modify-read-sub-dn-ea-abs-long",
+                    _ => "modify-read-sub-dn-ea",
+                };
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: tagged,
+                }
+            }
+            other => other,
+        }
+    })?;
     let result = dest_value.wrapping_sub(source);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_flags_sub(source, dest_value, result, size);
     Ok(SUB_CYCLES)
 }
@@ -613,12 +658,35 @@ where
     T: M68kDebugProbe,
 {
     if let EffectiveAddress::AddrReg(reg) = dest {
-        cpu.state.registers.a[reg] = cpu.state.registers.a[reg].wrapping_add(value);
+        let current = cpu.read_addr_reg(reg);
+        cpu.write_addr_reg(reg, current.wrapping_add(value));
     } else {
         let source = value & cpu.mask_for_size(size);
-        let dest_value = cpu.read_ea(bus, dest, size)?;
+        let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size).map_err(|error| {
+            match error {
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation,
+                } => {
+                    let tagged = match operation {
+                        "modify-read-index" => "modify-read-addq-index",
+                        "modify-read-displace" => "modify-read-addq-displace",
+                        "modify-read-abs-short" => "modify-read-addq-abs-short",
+                        "modify-read-abs-long" => "modify-read-addq-abs-long",
+                        _ => "modify-read-addq",
+                    };
+                    M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        operation: tagged,
+                    }
+                }
+                other => other,
+            }
+        })?;
         let result = dest_value.wrapping_add(source);
-        cpu.write_ea(bus, dest, size, result)?;
+        cpu.write_ea(bus, write_back, size, result)?;
         cpu.update_flags_add(source, dest_value, result, size);
     }
     Ok(ADDQ_CYCLES)
@@ -635,12 +703,35 @@ where
     T: M68kDebugProbe,
 {
     if let EffectiveAddress::AddrReg(reg) = dest {
-        cpu.state.registers.a[reg] = cpu.state.registers.a[reg].wrapping_sub(value);
+        let current = cpu.read_addr_reg(reg);
+        cpu.write_addr_reg(reg, current.wrapping_sub(value));
     } else {
         let source = value & cpu.mask_for_size(size);
-        let dest_value = cpu.read_ea(bus, dest, size)?;
+        let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size).map_err(|error| {
+            match error {
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation,
+                } => {
+                    let tagged = match operation {
+                        "modify-read-index" => "modify-read-subq-index",
+                        "modify-read-displace" => "modify-read-subq-displace",
+                        "modify-read-abs-short" => "modify-read-subq-abs-short",
+                        "modify-read-abs-long" => "modify-read-subq-abs-long",
+                        _ => "modify-read-subq",
+                    };
+                    M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        operation: tagged,
+                    }
+                }
+                other => other,
+            }
+        })?;
         let result = dest_value.wrapping_sub(source);
-        cpu.write_ea(bus, dest, size, result)?;
+        cpu.write_ea(bus, write_back, size, result)?;
         cpu.update_flags_sub(source, dest_value, result, size);
     }
     Ok(SUBQ_CYCLES)
@@ -805,9 +896,31 @@ where
     T: M68kDebugProbe,
 {
     let source_masked = value & cpu.mask_for_size(size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size).map_err(|error| {
+        match error {
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation,
+            } => {
+                let tagged = match operation {
+                    "modify-read-index" => "modify-read-addi-index",
+                    "modify-read-displace" => "modify-read-addi-displace",
+                    "modify-read-abs-short" => "modify-read-addi-abs-short",
+                    "modify-read-abs-long" => "modify-read-addi-abs-long",
+                    _ => "modify-read-addi",
+                };
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: tagged,
+                }
+            }
+            other => other,
+        }
+    })?;
     let result = dest_value.wrapping_add(source_masked);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_flags_add(source_masked, dest_value, result, size);
     Ok(ADDI_CYCLES)
 }
@@ -823,9 +936,31 @@ where
     T: M68kDebugProbe,
 {
     let source_masked = value & cpu.mask_for_size(size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size).map_err(|error| {
+        match error {
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation,
+            } => {
+                let tagged = match operation {
+                    "modify-read-index" => "modify-read-subi-index",
+                    "modify-read-displace" => "modify-read-subi-displace",
+                    "modify-read-abs-short" => "modify-read-subi-abs-short",
+                    "modify-read-abs-long" => "modify-read-subi-abs-long",
+                    _ => "modify-read-subi",
+                };
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: tagged,
+                }
+            }
+            other => other,
+        }
+    })?;
     let result = dest_value.wrapping_sub(source_masked);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_flags_sub(source_masked, dest_value, result, size);
     Ok(SUBI_CYCLES)
 }

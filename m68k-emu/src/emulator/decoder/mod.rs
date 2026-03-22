@@ -79,7 +79,14 @@ where
                 })
             }
             6 => Ok(EffectiveAddress::AddrIndex(
-                self.decode_brief_indexed_address(bus, self.state.registers.a[reg as usize])?,
+                self.decode_brief_indexed_address(
+                    bus,
+                    if reg as usize == 7 {
+                        self.active_sp()
+                    } else {
+                        self.state.registers.a[reg as usize]
+                    },
+                )?,
             )),
             7 => match reg {
                 0 => {
@@ -122,7 +129,12 @@ where
         base: u32,
     ) -> Result<u32, M68kError> {
         let extension = self.fetch_extension_word(bus)?;
-        if (extension & 0x0100) != 0 {
+        if (extension & 0x0100) != 0
+            && matches!(
+                self.model,
+                crate::M68kModel::Mc68020 | crate::M68kModel::Mc68030 | crate::M68kModel::Mc68040
+            )
+        {
             return Err(M68kError::Unsupported(
                 "68020 full-format indexed EA unsupported",
             ));
@@ -134,7 +146,11 @@ where
         let displacement = (extension & 0x00ff) as u8 as i8 as i16;
 
         let raw_index = if index_is_address {
-            self.state.registers.a[index_reg]
+            if index_reg == 7 {
+                self.active_sp()
+            } else {
+                self.state.registers.a[index_reg]
+            }
         } else {
             self.state.registers.d[index_reg]
         };

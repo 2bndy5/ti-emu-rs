@@ -12,6 +12,7 @@ words:
   - frontends
   - longword
   - MMIO
+  - nurfile
   - readback
   - scanline
   - thiserror

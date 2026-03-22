@@ -1,3 +1,6 @@
 [submodule "ti-emu-m68k/C-ref"]
 	path = ti-emu-m68k/C-ref
 	url = https://github.com/2bndy5/tiemu
+[submodule "m68k-emu/tests/single-step-assets"]
+	path = m68k-emu/tests/single-step-assets
+	url = https://github.com/SingleStepTests/m68000.git

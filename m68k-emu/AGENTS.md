@@ -30,3 +30,28 @@
   implementation shall be considered a milestone towards snapshot version 1
   (stability). We will not be concerned with migrating from older iterations of
   snapshot implementations until this project is deployed.
+
+## Note about integration tests
+
+The integration tests use the git submodule located
+[tests/single_step_assets](tests/single-step-assets).
+The assets (tests/single-step-assets/v1/*.json.bin) are used
+directly in the integration tests.
+They define the known-good states before and after a single step.
+
+If you need to inspect the \*.json.bin files as \*.json files, then
+the [decode.py](tests/single-step-assets/decode.py) can be run from
+the folder it resides in. The \*.json files will be generated (and gitignored)
+alongside the \*.json.bin files.
+
+## Using shell commands
+
+This project uses [nur](https://nur-taskrunner.github.io/docs) for
+simplifying common dev workflow commands. This means that you can run
+[nu shell commands](https://www.nushell.sh/commands)
+with the prefix `nur -c`; just be sure to navigate to the desired working
+directory because `nur` automatically runs from [directory where nurfile](../) resides.
+
+```shell
+nur -c 'cd dir-here; open "file.json" | print'
+```

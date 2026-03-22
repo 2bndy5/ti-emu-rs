@@ -1,5 +1,5 @@
 use super::{M68kBus, M68kCore, M68kDebugEvent, M68kDebugProbe, M68kDebugRegisters};
-use crate::{M68kError, M68kModel};
+use crate::{M68kError, M68kModel, error::OperationKind};
 
 mod constants;
 use constants::*;
@@ -332,7 +332,7 @@ where
         bus: &mut dyn M68kBus,
         opcode: u16,
         fault_address: u32,
-        operation: &'static str,
+        operation: OperationKind,
         frame_pc_override: Option<u32>,
         status_word_override: Option<u16>,
     ) -> Result<(), M68kError> {
@@ -354,12 +354,12 @@ where
         bus: &mut dyn M68kBus,
         opcode: u16,
         fault_address: u32,
-        operation: &'static str,
+        operation: OperationKind,
         frame_pc_override: Option<u32>,
         status_word_override: Option<u16>,
     ) -> Result<(), M68kError> {
-        let is_write_fault = operation.starts_with("write");
-        let is_fetch_fault = operation.starts_with("fetch") || operation.starts_with("read-pc-");
+        let is_write_fault = operation.is_write();
+        let is_fetch_fault = operation.is_fetch();
         let frame_sr = if is_write_fault {
             self.state.sr.to_u16() & 0xff00
         } else {
@@ -596,23 +596,29 @@ where
         value: u32,
     ) -> Result<(), M68kError> {
         match size {
-            OperandSize::Byte => {
-                bus.write8(self.external_bus_address(destination), value as u8)
-            }
+            OperandSize::Byte => bus.write8(self.external_bus_address(destination), value as u8),
             OperandSize::Word => self.write_aligned16(bus, destination, value as u16),
             OperandSize::Long => self.write_aligned32(bus, destination, value),
         }
     }
 
     fn read_aligned16(&self, bus: &mut dyn M68kBus, address: u32) -> Result<u16, M68kError> {
-        self.ensure_alignment(address, OperandSize::Word, "read-word")?;
+        self.ensure_alignment(
+            address,
+            OperandSize::Word,
+            OperationKind::new().with_is_read(true),
+        )?;
         let hi = u16::from(bus.read8(self.external_bus_address(address))?);
         let lo = u16::from(bus.read8(self.external_bus_address(address.wrapping_add(1)))?);
         Ok((hi << 8) | lo)
     }
 
     fn read_aligned32(&self, bus: &mut dyn M68kBus, address: u32) -> Result<u32, M68kError> {
-        self.ensure_alignment(address, OperandSize::Long, "read-long")?;
+        self.ensure_alignment(
+            address,
+            OperandSize::Long,
+            OperationKind::new().with_is_read(true),
+        )?;
         let b0 = u32::from(bus.read8(self.external_bus_address(address))?);
         let b1 = u32::from(bus.read8(self.external_bus_address(address.wrapping_add(1)))?);
         let b2 = u32::from(bus.read8(self.external_bus_address(address.wrapping_add(2)))?);
@@ -641,8 +647,15 @@ where
         address: u32,
         value: u16,
     ) -> Result<(), M68kError> {
-        self.ensure_alignment(address, OperandSize::Word, "write-word")?;
-        bus.write8(self.external_bus_address(address), ((value >> 8) & 0xff) as u8)?;
+        self.ensure_alignment(
+            address,
+            OperandSize::Word,
+            OperationKind::new().with_is_write(true),
+        )?;
+        bus.write8(
+            self.external_bus_address(address),
+            ((value >> 8) & 0xff) as u8,
+        )?;
         bus.write8(
             self.external_bus_address(address.wrapping_add(1)),
             (value & 0xff) as u8,
@@ -655,8 +668,15 @@ where
         address: u32,
         value: u32,
     ) -> Result<(), M68kError> {
-        self.ensure_alignment(address, OperandSize::Long, "write-long")?;
-        bus.write8(self.external_bus_address(address), ((value >> 24) & 0xff) as u8)?;
+        self.ensure_alignment(
+            address,
+            OperandSize::Long,
+            OperationKind::new().with_is_write(true),
+        )?;
+        bus.write8(
+            self.external_bus_address(address),
+            ((value >> 24) & 0xff) as u8,
+        )?;
         bus.write8(
             self.external_bus_address(address.wrapping_add(1)),
             ((value >> 16) & 0xff) as u8,
@@ -682,7 +702,7 @@ where
         &self,
         address: u32,
         size: OperandSize,
-        operation: &'static str,
+        operation: OperationKind,
     ) -> Result<(), M68kError> {
         if matches!(size, OperandSize::Word | OperandSize::Long) && (address & 1) != 0 {
             let access_size = match size {
@@ -755,7 +775,7 @@ where
                                 bus,
                                 opcode,
                                 fault_address,
-                                "fetch-word",
+                                OperationKind::new().with_is_fetch(true),
                                 Some(start_pc.wrapping_add(2)),
                                 None,
                             )?;
@@ -776,55 +796,11 @@ where
                     }
                     Err(M68kError::CpuAddressError {
                         address,
+                        access_size,
                         operation,
-                        ..
                     }) => {
-                        let frame_pc_override = if operation.starts_with("modify-read-add-dn-ea-index")
-                            || operation.starts_with("modify-read-add-dn-ea-displace")
-                            || operation.starts_with("modify-read-sub-dn-ea-index")
-                            || operation.starts_with("modify-read-sub-dn-ea-displace")
-                            || operation.starts_with("read-displace")
-                            || operation.starts_with("read-index")
-                            || operation.starts_with("read-pc-displace")
-                            || operation.starts_with("read-pc-index")
-                            || operation.starts_with("modify-read-addq-index")
-                            || operation.starts_with("modify-read-addq-displace")
-                            || operation.starts_with("modify-read-subq-index")
-                            || operation.starts_with("modify-read-subq-displace")
-                            || operation.starts_with("modify-read-addi-index")
-                            || operation.starts_with("modify-read-addi-displace")
-                            || operation.starts_with("modify-read-subi-index")
-                            || operation.starts_with("modify-read-subi-displace")
-                        {
-                            Some(start_pc.wrapping_add(2))
-                        } else if operation.starts_with("modify-read-addq-abs-short")
-                            || operation.starts_with("modify-read-addq-abs-long")
-                            || operation.starts_with("modify-read-subq-abs-short")
-                            || operation.starts_with("modify-read-subq-abs-long")
-                            || operation.starts_with("modify-read-addi-abs-short")
-                            || operation.starts_with("modify-read-addi-abs-long")
-                            || operation.starts_with("modify-read-subi-abs-short")
-                            || operation.starts_with("modify-read-subi-abs-long")
-                        {
-                            Some(self.state.registers.pc)
-                        } else if operation.starts_with("modify-read-addq")
-                            || operation.starts_with("modify-read-subq")
-                            || operation.starts_with("modify-read-addi")
-                            || operation.starts_with("modify-read-subi")
-                        {
-                            let current_pc = self.state.registers.pc;
-                            if current_pc == start_pc.wrapping_add(4) {
-                                Some(start_pc.wrapping_add(2))
-                            } else {
-                                Some(current_pc)
-                            }
-                        } else if operation.starts_with("read")
-                            || operation.starts_with("modify-read")
-                        {
-                            Some(self.state.registers.pc)
-                        } else {
-                            None
-                        };
+                        let frame_pc_override =
+                            operation.frame_pc_override(self.state.registers.pc, access_size);
                         self.enter_execution_address_error(
                             bus,
                             opcode,

@@ -179,7 +179,8 @@ fn rte_in_user_mode_triggers_privilege_violation_vector() {
     assert_eq!(u16::from_be_bytes([stacked_sr_hi, stacked_sr_lo]), 0x0000);
     assert_eq!(
         u32::from_be_bytes([stacked_pc_b0, stacked_pc_b1, stacked_pc_b2, stacked_pc_b3]),
-        code_base + 0x06
+        // Privilege violations on RTE stack the faulting opcode address.
+        code_base + 0x04
     );
 }
 

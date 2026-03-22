@@ -78,9 +78,14 @@ ROM-loading convenience options:
 ## Quick start
 
 ```rust,no_run
-use ti_emu_68k::{
-    EmulationBackend, InputMessage, KeyMask, ModelBackend,
+use ti_emu_m68k::{
+    EmulationBackend, InputMessage, KeyMask, M68kDebugProbe, M68kError,
+    ModelBackend,
 };
+
+#[derive(Default)]
+struct NullProbe;
+impl M68kDebugProbe for NullProbe {}
 
 fn drive_one_tick(backend: &mut dyn EmulationBackend) {
     backend
@@ -89,7 +94,7 @@ fn drive_one_tick(backend: &mut dyn EmulationBackend) {
     let _frame = backend.step_cycles(1000).expect("step succeeds");
 }
 
-let mut backend = ModelBackend::new();
+let mut backend = ModelBackend::<NullProbe>::new();
 
 backend
     .load_rom_from_path("roms/ti89.rom")

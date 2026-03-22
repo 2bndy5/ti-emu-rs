@@ -53,12 +53,16 @@ where
             Some(Ok(decode_chk(cpu, bus, opcode)))
         }
         _ if opcode_matches(opcode, SBCD_MASK, SBCD_PATTERN) => Some(Ok(decode_sbcd(opcode))),
-        _ if opcode_matches(opcode, SUBX_MASK, SUBX_PATTERN) => Some(Ok(decode_subx(opcode))),
+        _ if opcode_matches(opcode, SUBX_MASK, SUBX_PATTERN) && (4..=6).contains(&op.op_mode()) => {
+            Some(Ok(decode_subx(opcode)))
+        }
         _ if opcode_matches(opcode, SUB_PRIMARY_MASK, SUB_PRIMARY_PATTERN) => {
             Some(Ok(decode_sub_family(cpu, bus, opcode)))
         }
         _ if opcode_matches(opcode, ABCD_MASK, ABCD_PATTERN) => Some(Ok(decode_abcd(opcode))),
-        _ if opcode_matches(opcode, ADDX_MASK, ADDX_PATTERN) => Some(Ok(decode_addx(opcode))),
+        _ if opcode_matches(opcode, ADDX_MASK, ADDX_PATTERN) && (4..=6).contains(&op.op_mode()) => {
+            Some(Ok(decode_addx(opcode)))
+        }
         _ if opcode_matches(opcode, ADD_PRIMARY_MASK, ADD_PRIMARY_PATTERN) => {
             Some(Ok(decode_add_family(cpu, bus, opcode)))
         }

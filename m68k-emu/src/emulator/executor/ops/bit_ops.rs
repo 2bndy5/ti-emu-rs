@@ -146,9 +146,9 @@ where
     T: M68kDebugProbe,
 {
     let source = cpu.read_data_reg_sized(source_reg, size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = source & dest_value;
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_logic_flags(result, size);
     Ok(AND_REG_REG_CYCLES)
 }
@@ -199,9 +199,9 @@ where
     T: M68kDebugProbe,
 {
     let source = cpu.read_data_reg_sized(source_reg, size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = source | dest_value;
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_logic_flags(result, size);
     Ok(OR_REG_REG_CYCLES)
 }
@@ -234,9 +234,9 @@ where
     T: M68kDebugProbe,
 {
     let source = cpu.read_data_reg_sized(source_reg, size);
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = source ^ dest_value;
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_logic_flags(result, size);
     Ok(EOR_REG_REG_CYCLES)
 }
@@ -251,9 +251,9 @@ fn execute_ori<T>(
 where
     T: M68kDebugProbe,
 {
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = dest_value | (value & cpu.mask_for_size(size));
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_logic_flags(result, size);
     Ok(ORI_IMMEDIATE_REG_CYCLES)
 }
@@ -268,9 +268,9 @@ fn execute_andi<T>(
 where
     T: M68kDebugProbe,
 {
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = dest_value & (value & cpu.mask_for_size(size));
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_logic_flags(result, size);
     Ok(ANDI_IMMEDIATE_REG_CYCLES)
 }
@@ -285,9 +285,9 @@ fn execute_eori<T>(
 where
     T: M68kDebugProbe,
 {
-    let dest_value = cpu.read_ea(bus, dest, size)?;
+    let (dest_value, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = dest_value ^ (value & cpu.mask_for_size(size));
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_logic_flags(result, size);
     Ok(EORI_IMMEDIATE_REG_CYCLES)
 }
@@ -486,6 +486,45 @@ mod tests {
             .expect("register inspection succeeds");
         assert_eq!(registers.sr & 0x0004, 0x0000);
         assert_eq!(registers.pc, 0x0000_010c);
+    }
+
+    #[test]
+    fn execute_cycles_and_byte_predecrement_destination_commits_once() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // AND.B D7,-(A3)
+            (0x100, 0xcf),
+            (0x101, 0x23),
+            (0x3002, 0x3b),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        snapshot[34] = 0x27;
+        snapshot[35] = 0xd9;
+        snapshot[36] = 0x28;
+        snapshot[37] = 0xef;
+        snapshot[50] = 0x00;
+        snapshot[51] = 0x00;
+        snapshot[52] = 0x30;
+        snapshot[53] = 0x03;
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        core.execute_cycles(&mut bus, 8).expect("execute succeeds");
+
+        let registers = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(registers.a[3], 0x0000_3002);
+        assert_eq!(bus.read8(0x3002).expect("memory read succeeds"), 0x2b);
     }
 
     #[test]

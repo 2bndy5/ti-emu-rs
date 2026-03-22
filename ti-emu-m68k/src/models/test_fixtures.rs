@@ -1,15 +1,11 @@
-use m68k_emu::{M68k, M68kDebugEvent, M68kDebugProbe};
+use m68k_emu::{M68k, M68kDebugProbe};
 
 use crate::{EmulationBackend, KeyMask, M68kBus, ModelBackend, TiMemoryMap};
 
 use super::{CalculatorModel, EmulationTiming};
 
 pub struct NullDebugProbe;
-impl M68kDebugProbe for NullDebugProbe {
-    fn on_event(&mut self, _event: &M68kDebugEvent) -> Result<(), m68k_emu::M68kError> {
-        Ok(())
-    }
-}
+impl M68kDebugProbe for NullDebugProbe {}
 
 fn backend_for_fixture(model: CalculatorModel) -> ModelBackend<NullDebugProbe> {
     ModelBackend::with_model_cpu_and_timing(

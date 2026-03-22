@@ -1,5 +1,5 @@
 use super::super::super::constants::*;
-use crate::{M68k, M68kBus, M68kDebugEvent, M68kDebugProbe, M68kError};
+use crate::{M68k, M68kBus, M68kDebugEvent, M68kDebugProbe, M68kError, error::OperationKind};
 
 use super::super::{DecodedInstruction, EffectiveAddress, OperandSize, ShiftCount, ShiftKind};
 
@@ -627,18 +627,20 @@ where
     };
 
     // JSR faults on an odd target instruction fetch before mutating the stack.
-    let _ = cpu.read_aligned16(bus, target).map_err(|error| match error {
-        M68kError::CpuAddressError {
-            address,
-            access_size,
-            ..
-        } => M68kError::CpuAddressError {
-            address,
-            access_size,
-            operation: "fetch-word",
-        },
-        other => other,
-    })?;
+    let _ = cpu
+        .read_aligned16(bus, target)
+        .map_err(|error| match error {
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                ..
+            } => M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation: OperationKind::new().with_is_fetch(true),
+            },
+            other => other,
+        })?;
 
     let return_pc = cpu.state.registers.pc;
     cpu.push32(bus, return_pc)?;

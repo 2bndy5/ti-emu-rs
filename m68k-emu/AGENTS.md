@@ -31,7 +31,7 @@
   (stability). We will not be concerned with migrating from older iterations of
   snapshot implementations until this project is deployed.
 
-## Note about integration tests
+## Inspecting integration tests assets
 
 The integration tests use the git submodule located
 [tests/single_step_assets](tests/single-step-assets).
@@ -39,10 +39,18 @@ The assets (tests/single-step-assets/v1/*.json.bin) are used
 directly in the integration tests.
 They define the known-good states before and after a single step.
 
+### Using `decode.py`
+
 If you need to inspect the \*.json.bin files as \*.json files, then
-the [decode.py](tests/single-step-assets/decode.py) can be run from
-the folder it resides in. The \*.json files will be generated (and gitignored)
+the [decode.py] script can be run in the folder it resides.
+The \*.json files will be generated (and gitignored)
 alongside the \*.json.bin files.
+
+> [!CAUTION]
+> The [decode.py] script does not accept/use any CLI args.
+> It is only designed to decode all \*.json.bin files at once.
+
+[decode.py]: tests/single-step-assets/decode.py
 
 ## Using shell commands
 

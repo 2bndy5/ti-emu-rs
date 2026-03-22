@@ -4,7 +4,7 @@ use super::{
         BitOperation, DecodedInstruction, EffectiveAddress, OperandSize, ShiftCount, ShiftKind,
     },
 };
-use crate::{M68k, M68kBus, M68kDebugProbe, M68kError};
+use crate::{M68k, M68kBus, M68kDebugProbe, M68kError, error::OperationKind};
 
 mod ops;
 
@@ -70,9 +70,9 @@ where
     fn effective_address_value(&self, ea: EffectiveAddress) -> Result<u32, M68kError> {
         match ea {
             EffectiveAddress::AddrIndirect(n) => Ok(self.read_addr_reg(n)),
-            EffectiveAddress::AddrDisplace { reg, displacement } => Ok(
-                self.read_addr_reg(reg).wrapping_add(displacement as u32),
-            ),
+            EffectiveAddress::AddrDisplace { reg, displacement } => {
+                Ok(self.read_addr_reg(reg).wrapping_add(displacement as u32))
+            }
             EffectiveAddress::AddrIndex(addr)
             | EffectiveAddress::AbsShort(addr)
             | EffectiveAddress::AbsLong(addr)
@@ -190,13 +190,13 @@ where
         let (result, carry, overflow) = match kind {
             ShiftKind::Asl => {
                 let effective = count.min(width);
-                // V = 1 if any bit shifted past the sign bit differs from original sign.
+                // V = 1 if the sign bit changes at any point during the shift.
                 let orig_sign = (val & sign_bit) != 0;
                 let mut v = false;
                 let mut tmp = val;
                 for _ in 0..effective {
-                    v |= ((tmp & sign_bit) != 0) != orig_sign;
                     tmp = (tmp << 1) & mask;
+                    v |= ((tmp & sign_bit) != 0) != orig_sign;
                 }
                 let c = if effective <= width {
                     (val.wrapping_shr(width - effective)) & 1 != 0
@@ -333,7 +333,27 @@ where
             }
             EffectiveAddress::AddrPostInc(n) => {
                 let addr = self.read_addr_reg(n);
-                let value = self.read_operand(bus, addr, size)?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => {
+                            if access_size == 16 {
+                                self.write_addr_reg(n, addr.wrapping_add(Self::ea_step(n, size)));
+                            }
+                            M68kError::CpuAddressError {
+                                address,
+                                access_size,
+                                operation: OperationKind::new()
+                                    .with_is_read(true)
+                                    .with_is_postinc(true),
+                            }
+                        }
+                        other => other,
+                    })?;
                 self.write_addr_reg(n, addr.wrapping_add(Self::ea_step(n, size)));
                 Ok(value)
             }
@@ -341,66 +361,88 @@ where
                 let addr = self.read_addr_reg(n).wrapping_sub(Self::ea_step(n, size));
                 self.write_addr_reg(n, addr);
                 self.read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new().with_is_read(true).with_is_predec(true),
+                        },
+                        other => other,
+                    })
             }
             EffectiveAddress::AddrDisplace { reg, displacement } => {
                 let addr = self.read_addr_reg(reg).wrapping_add(displacement as u32);
-                self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "read-displace",
-                    },
-                    other => other,
-                })
+                self.read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_read(true)
+                                .with_is_displace(true),
+                        },
+                        other => other,
+                    })
             }
             EffectiveAddress::AddrIndex(addr) => {
-                self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "read-index",
-                    },
-                    other => other,
-                })
+                self.read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new().with_is_read(true).with_is_index(true),
+                        },
+                        other => other,
+                    })
             }
             EffectiveAddress::AbsShort(addr) | EffectiveAddress::AbsLong(addr) => {
                 self.read_operand(bus, addr, size)
             }
             EffectiveAddress::PcDisplace(addr) => {
-                self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "read-pc-displace",
-                    },
-                    other => other,
-                })
+                self.read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_read_pc(true)
+                                .with_is_displace(true),
+                        },
+                        other => other,
+                    })
             }
             EffectiveAddress::PcIndex(addr) => {
-                self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "read-pc-index",
-                    },
-                    other => other,
-                })
+                self.read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_read_pc(true)
+                                .with_is_index(true),
+                        },
+                        other => other,
+                    })
             }
             EffectiveAddress::Immediate(v) => Ok(v & self.mask_for_size(size)),
         }
@@ -471,113 +513,150 @@ where
             EffectiveAddress::AddrReg(n) => Ok((self.read_addr_reg(n), ea)),
             EffectiveAddress::AddrIndirect(n) => {
                 let addr = self.read_addr_reg(n);
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new().with_is_read(true).with_is_modify(true),
+                        },
+                        other => other,
+                    })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AddrPostInc(n) => {
                 let addr = self.read_addr_reg(n);
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => {
+                            if access_size == 16 {
+                                self.write_addr_reg(n, addr.wrapping_add(Self::ea_step(n, size)));
+                            }
+                            M68kError::CpuAddressError {
+                                address,
+                                access_size,
+                                operation: OperationKind::new()
+                                    .with_is_modify(true)
+                                    .with_is_read(true)
+                                    .with_is_postinc(true),
+                            }
+                        }
+                        other => other,
+                    })?;
                 self.write_addr_reg(n, addr.wrapping_add(Self::ea_step(n, size)));
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AddrPreDec(n) => {
                 let addr = self.read_addr_reg(n).wrapping_sub(Self::ea_step(n, size));
                 self.write_addr_reg(n, addr);
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_modify(true)
+                                .with_is_read(true)
+                                .with_is_predec(true),
+                        },
+                        other => other,
+                    })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AddrDisplace { reg, displacement } => {
                 let addr = self.read_addr_reg(reg).wrapping_add(displacement as u32);
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read-displace",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_modify(true)
+                                .with_is_read(true)
+                                .with_is_displace(true),
+                        },
+                        other => other,
+                    })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AddrIndex(addr) => {
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read-index",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_modify(true)
+                                .with_is_read(true)
+                                .with_is_index(true),
+                        },
+                        other => other,
+                    })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AbsShort(addr) => {
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read-abs-short",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_modify(true)
+                                .with_is_read(true)
+                                .with_is_abs_short(true),
+                        },
+                        other => other,
+                    })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AbsLong(addr) => {
-                let value = self.read_operand(bus, addr, size).map_err(|error| match error {
-                    M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        ..
-                    } => M68kError::CpuAddressError {
-                        address,
-                        access_size,
-                        operation: "modify-read-abs-long",
-                    },
-                    other => other,
-                })?;
+                let value = self
+                    .read_operand(bus, addr, size)
+                    .map_err(|error| match error {
+                        M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            ..
+                        } => M68kError::CpuAddressError {
+                            address,
+                            access_size,
+                            operation: OperationKind::new()
+                                .with_is_modify(true)
+                                .with_is_read(true)
+                                .with_is_abs_long(true),
+                        },
+                        other => other,
+                    })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::PcDisplace(addr)

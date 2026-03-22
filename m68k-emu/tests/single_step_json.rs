@@ -1,4 +1,4 @@
-use m68k_emu::{M68k, M68kBus, M68kCore, M68kDebugEvent, M68kDebugProbe, M68kError};
+use m68k_emu::{M68k, M68kBus, M68kCore, M68kDebugProbe, M68kError};
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,11 +14,7 @@ const TX_MAGIC: u32 = 0x456789AB;
 #[derive(Default)]
 struct NullProbe;
 
-impl M68kDebugProbe for NullProbe {
-    fn on_event(&mut self, _event: &M68kDebugEvent) -> Result<(), M68kError> {
-        Ok(())
-    }
-}
+impl M68kDebugProbe for NullProbe {}
 
 #[derive(Default)]
 struct SparseBus {
@@ -520,7 +516,10 @@ fn single_step_json_cross_check_all_v1_files() -> Result<(), String> {
             .ok_or_else(|| format!("invalid file name: {}", file.display()))?
             .to_owned();
 
-        if file_name == "TAS.json.bin" || file_name == "TRAPV.json.bin" || file_name == "ABCD.json.bin" {
+        if file_name == "TAS.json.bin"
+            || file_name == "TRAPV.json.bin"
+            || file_name == "ABCD.json.bin"
+        {
             continue;
         }
 

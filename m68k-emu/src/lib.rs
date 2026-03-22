@@ -77,7 +77,10 @@ pub enum M68kDebugEvent {
 /// Optional debugger-style probe for low-level 68000 events.
 pub trait M68kDebugProbe: Send {
     /// Receives one debug event emitted by the CPU core.
-    fn on_event(&mut self, event: &M68kDebugEvent) -> Result<(), M68kError>;
+    fn on_event(&mut self, event: &M68kDebugEvent) -> Result<(), M68kError> {
+        let _ = event;
+        Ok(())
+    }
 }
 
 /// Snapshot of 68000 registers for debugger-style inspection.

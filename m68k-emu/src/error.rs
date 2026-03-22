@@ -1,5 +1,106 @@
 //! M68k emulation layer error type.
 
+use bitfield_struct::bitfield;
+
+/// Operation type flags for address error handling.
+/// Encodes operation characteristics as bit flags for efficient matching.
+#[bitfield(u32)]
+#[derive(PartialEq, Eq, Hash)]
+pub struct OperationKind {
+    /// Operation performs a data read cycle.
+    #[bits(1)]
+    pub is_read: bool,
+    /// Operation performs a data write cycle.
+    #[bits(1)]
+    pub is_write: bool,
+    /// Operation performs an instruction fetch cycle.
+    #[bits(1)]
+    pub is_fetch: bool,
+    /// Effective address uses pre-decrement update semantics.
+    #[bits(1)]
+    pub is_predec: bool,
+    /// Effective address uses post-increment update semantics.
+    #[bits(1)]
+    pub is_postinc: bool,
+    /// Effective address calculation uses indexed addressing.
+    #[bits(1)]
+    pub is_index: bool,
+    /// Effective address calculation uses base+displacement addressing.
+    #[bits(1)]
+    pub is_displace: bool,
+    /// Effective address is absolute short.
+    #[bits(1)]
+    pub is_abs_short: bool,
+    /// Effective address is absolute long.
+    #[bits(1)]
+    pub is_abs_long: bool,
+    /// Effective address depends on a dynamic register-derived component.
+    #[bits(1)]
+    pub has_dn_ea: bool,
+    /// Operation is part of a read-modify-write sequence.
+    #[bits(1)]
+    pub is_modify: bool,
+    /// Read is relative to the program counter context.
+    #[bits(1)]
+    pub is_read_pc: bool,
+    /// Read follows X-memory pre-decrement fault semantics.
+    #[bits(1)]
+    pub is_read_x: bool,
+    /// Reserved for future use.
+    #[bits(19)]
+    _reserved: u32,
+}
+
+impl OperationKind {
+    /// Check if this operation requires frame PC override during address error.
+    pub fn requires_frame_pc_override(&self) -> bool {
+        self.is_read() || self.is_modify()
+    }
+
+    /// Determine frame PC override value based on operation and access width.
+    pub fn frame_pc_override(&self, pc: u32, access_size: u8) -> Option<u32> {
+        if !self.requires_frame_pc_override() {
+            return None;
+        }
+
+        // Index/displace addressing with dynamic register: PC - 2
+        if (self.is_index() || self.is_displace()) && self.has_dn_ea() {
+            return Some(pc.wrapping_sub(2));
+        }
+
+        // Other index/displace patterns: PC - 2
+        if self.is_index() || self.is_displace() {
+            return Some(pc.wrapping_sub(2));
+        }
+
+        // Pre-decrement: different handling based on operation type
+        if self.is_predec() {
+            // read-x-predec (special read with x-semantics): always PC+2
+            if self.is_read_x() {
+                return Some(pc.wrapping_add(2));
+            }
+            // Standard read-predec or modify-read-predec: depends on width
+            if access_size == 16 {
+                return Some(pc.wrapping_add(2));
+            } else {
+                return Some(pc);
+            }
+        }
+
+        // Post-increment, absolute addressing, or generic modify-read: current PC
+        if self.is_postinc() || self.is_abs_short() || self.is_abs_long() || self.is_modify() {
+            return Some(pc);
+        }
+
+        // Generic read patterns: current PC
+        if self.is_read() && !self.is_predec() {
+            return Some(pc);
+        }
+
+        None
+    }
+}
+
 /// Error types for M68k emulation layer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum M68kError {
@@ -16,14 +117,14 @@ pub enum M68kError {
     CpuFault(&'static str),
 
     /// CPU attempted a misaligned word/long access.
-    #[error("cpu address error during {operation}: {access_size}-bit access at 0x{address:08x}")]
+    #[error("cpu address error during {operation:?}: {access_size}-bit access at 0x{address:08x}")]
     CpuAddressError {
         /// Faulting bus address.
         address: u32,
         /// Access width in bits (16 or 32).
         access_size: u8,
-        /// Execution stage where the fault occurred.
-        operation: &'static str,
+        /// Execution stage type encoded as operation flags.
+        operation: OperationKind,
     },
 
     /// Exception/interrupt entry failed while constructing a stack frame.

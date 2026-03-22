@@ -13,9 +13,34 @@ as "m68k".
 
 This crate's intended use is to be incorporated into emulator backends.
 
+### Assembler binary
+
+This crate also provides a small assembler/compiler binary for producing raw
+M68k byte buffers from focused assembly syntax.
+
+- Primary binary target:
+  - `cargo run --bin assemble --features cli -- path/to/program.asm -o program.bin`
+
+The assembler currently supports a test-oriented subset: `ORG`, `DC.B`, `NOP`,
+`TRAP`, `BRA`, `MOVE.B #imm, abs.L`, and `CLR.B abs.L`.
+
+### Disassemble binary
+
+This crate also provides a matching `disassemble` binary to turn raw byte
+buffers back into the same focused assembly syntax.
+
+- Binary target:
+  - `cargo run --bin disassemble --features cli -- path/to/program.bin -o program.asm`
+
+The disassembler recognizes the same focused subset as the assembler. Bytes that
+do not match one of those instructions are emitted as `DC.B` lines so the output
+remains reassemble-able.
+
 ## Historic usage
 
 This chip was used for a lot of notoriously historic devices.
+
+<!-- spell-checker: disable -->
 
 - Personal Computers (GUI Pioneers):
   - **Apple Macintosh**: The original 1984 Macintosh, Mac Plus, and early

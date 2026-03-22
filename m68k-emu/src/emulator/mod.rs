@@ -1,5 +1,5 @@
 use super::{M68kBus, M68kCore, M68kDebugEvent, M68kDebugProbe, M68kDebugRegisters};
-use crate::M68kError;
+use crate::{M68kError, M68kModel};
 
 mod constants;
 use constants::*;
@@ -108,6 +108,7 @@ pub struct M68k<T>
 where
     T: M68kDebugProbe,
 {
+    model: M68kModel,
     state: CoreState,
     debug_probe: Option<T>,
 }
@@ -118,6 +119,7 @@ where
 {
     fn default() -> Self {
         Self {
+            model: M68kModel::Mc68000,
             state: CoreState::default(),
             debug_probe: None,
         }
@@ -132,6 +134,21 @@ where
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a new in-house core scaffold for the provided 68k model.
+    #[must_use]
+    pub fn new_with_model(model: M68kModel) -> Self {
+        Self {
+            model,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the configured CPU model variant for this core instance.
+    #[must_use]
+    pub const fn model(&self) -> M68kModel {
+        self.model
     }
 
     /// Installs a low-level debugger probe for CPU execution events.

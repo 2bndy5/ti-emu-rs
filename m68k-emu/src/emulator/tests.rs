@@ -1,10 +1,77 @@
 use super::{ADDRESS_ERROR_ENTRY_CYCLES, INTERRUPT_ENTRY_CYCLES, NOP_CYCLES, TRAP_ENTRY_CYCLES};
-use crate::{M68kCore, M68kError};
+use crate::{M68kCore, M68kError, M68kModel};
 
 extern crate std;
 use std::vec;
 
-use super::test_fixtures::{TestBus, TestM68k, run_trace_in_house, set_snapshot_sr};
+use super::test_fixtures::{
+    TestBus,
+    TestM68k,
+    assemble_program,
+    run_trace_in_house,
+    set_snapshot_sr,
+};
+
+#[test]
+fn core_model_defaults_to_mc68000_and_allows_explicit_variant() {
+    let default_core = TestM68k::new();
+    assert_eq!(default_core.model(), M68kModel::Mc68000);
+
+    let explicit_core = TestM68k::new_with_model(M68kModel::Mc68020);
+    assert_eq!(explicit_core.model(), M68kModel::Mc68020);
+}
+
+#[test]
+fn assembler_encodes_move_clr_and_bra_with_labels() {
+    let assembled = assemble_program(
+        r#"
+        ORG $0100
+        start: MOVE.B #$7A, $0210.L
+               CLR.B $0211.L
+               BRA start
+        "#,
+        0,
+    )
+    .expect("assembly succeeds");
+
+    let mut memory = vec![0_u8; 0x0300];
+    for (address, value) in assembled {
+        memory[address as usize] = value;
+    }
+
+    assert_eq!(&memory[0x0100..0x0108], &[0x13, 0xfc, 0x00, 0x7a, 0x00, 0x00, 0x02, 0x10]);
+    assert_eq!(&memory[0x0108..0x010e], &[0x42, 0x39, 0x00, 0x00, 0x02, 0x11]);
+    assert_eq!(&memory[0x010e..0x0110], &[0x60, 0xf0]);
+}
+
+#[test]
+fn assembled_program_runs_through_test_bus() {
+    let assembled = assemble_program(
+        r#"
+        ORG $0000
+        DC.B $00, $00, $20, $00, $00, $00, $01, $00
+        ORG $0100
+        start: NOP
+               BRA start
+        "#,
+        0,
+    )
+    .expect("assembly succeeds");
+
+    let mut image = vec![0_u8; 0x0110];
+    for (address, value) in assembled {
+        image[address as usize] = value;
+    }
+
+    let mut bus = TestBus::with_binary_at(0, &image);
+    let mut core = TestM68k::new_with_model(M68kModel::Mc68000);
+    core.reset(&mut bus).expect("reset succeeds");
+
+    let consumed = core
+        .execute_cycles(&mut bus, NOP_CYCLES)
+        .expect("execute succeeds");
+    assert_eq!(consumed, NOP_CYCLES);
+}
 
 #[test]
 fn reset_loads_initial_vectors() {

@@ -1,8 +1,9 @@
 use super::{M68k, M68kDebugEvent, M68kDebugProbe};
+use crate::assembler;
 use crate::{M68kBus, M68kCore, M68kDebugRegisters, M68kError};
 
 extern crate std;
-use std::{vec, vec::Vec};
+use std::{string::{String, ToString}, vec, vec::Vec};
 
 pub(crate) struct TestDebugProbe;
 impl M68kDebugProbe for TestDebugProbe {
@@ -36,6 +37,17 @@ impl TestBus {
             pending_interrupt_mask: pending_interrupt
                 .map(|level| 1_u8 << (level & 0x07))
                 .unwrap_or(0),
+        }
+    }
+
+    pub(crate) fn with_binary_at(base_address: u32, bytes: &[u8]) -> Self {
+        let mut memory = vec![0; 0x4000];
+        for (offset, value) in bytes.iter().copied().enumerate() {
+            memory[base_address as usize + offset] = value;
+        }
+        Self {
+            memory,
+            pending_interrupt_mask: 0,
         }
     }
 
@@ -138,4 +150,14 @@ pub(crate) fn run_trace_in_house(
         bus.memory,
         consumed,
     )
+}
+
+pub(crate) fn assemble_program(
+    source: &str,
+    default_origin: u32,
+) -> Result<Vec<(u32, u8)>, String> {
+    match assembler::assemble_program(source, default_origin) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => Err(error.to_string()),
+    }
 }

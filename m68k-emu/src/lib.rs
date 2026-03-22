@@ -7,11 +7,32 @@
 pub mod error;
 pub use error::M68kError;
 
+#[cfg(any(test, feature = "cli"))]
+pub mod assembler;
+
+#[cfg(any(test, feature = "cli"))]
+pub mod disassembler;
+
 mod emulator;
 pub use emulator::{
     M68k,
     snapshot::{SNAPSHOT_MAGIC, SNAPSHOT_VERSION},
 };
+
+/// Motorola 68k CPU family variant implemented by a core instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum M68kModel {
+    /// Motorola MC68000 baseline core.
+    Mc68000,
+    /// Motorola MC68010 core.
+    Mc68010,
+    /// Motorola MC68020 core.
+    Mc68020,
+    /// Motorola MC68030 core.
+    Mc68030,
+    /// Motorola MC68040 core.
+    Mc68040,
+}
 
 /// Debug events emitted by an instrumented Motorola 68000 core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

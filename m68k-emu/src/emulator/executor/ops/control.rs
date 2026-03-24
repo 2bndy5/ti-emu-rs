@@ -65,7 +65,7 @@ where
             Some(execute_clr_byte_ea(cpu, bus, destination))
         }
         DecodedInstruction::Jsr(address) => Some(execute_jsr(cpu, bus, address, start_pc)),
-        DecodedInstruction::Jmp(address) => Some(Ok(execute_jmp(cpu, address))),
+        DecodedInstruction::Jmp(address) => Some(execute_jmp(cpu, bus, address)),
         DecodedInstruction::Pea(source) => Some(execute_pea(cpu, bus, source)),
         DecodedInstruction::Link {
             register,
@@ -153,12 +153,12 @@ fn execute_tas_ea<T>(
 where
     T: M68kDebugProbe,
 {
-    let value = cpu.read_ea(bus, dest, OperandSize::Byte)?;
+    let (value, write_back) = cpu.read_ea_for_modify(bus, dest, OperandSize::Byte)?;
     cpu.state.sr.negative = (value & 0x80) != 0;
     cpu.state.sr.zero = value == 0;
     cpu.state.sr.overflow = false;
     cpu.state.sr.carry = false;
-    cpu.write_ea(bus, dest, OperandSize::Byte, value | 0x80)?;
+    cpu.write_ea(bus, write_back, OperandSize::Byte, value | 0x80)?;
     Ok(TAS_CYCLES)
 }
 
@@ -167,14 +167,21 @@ where
     T: M68kDebugProbe,
 {
     let value = cpu.state.registers.d[register];
-    let result = match size {
-        OperandSize::Word => (value & 0xff) as i8 as u32,
-        OperandSize::Long => (value & 0xffff) as i16 as u32,
-        _ => value,
-    };
-    cpu.state.registers.d[register] = result;
-    cpu.state.sr.negative = (result & 0x80000000) != 0;
-    cpu.state.sr.zero = result == 0;
+    match size {
+        OperandSize::Word => {
+            let result = (value as u8 as i8 as i16) as u16 as u32;
+            cpu.write_data_reg_sized(register, OperandSize::Word, result);
+            cpu.state.sr.negative = (result & 0x8000) != 0;
+            cpu.state.sr.zero = (result & 0xffff) == 0;
+        }
+        OperandSize::Long => {
+            let result = (value as u16 as i16 as i32) as u32;
+            cpu.state.registers.d[register] = result;
+            cpu.state.sr.negative = (result & 0x8000_0000) != 0;
+            cpu.state.sr.zero = result == 0;
+        }
+        OperandSize::Byte => {}
+    }
     cpu.state.sr.overflow = false;
     cpu.state.sr.carry = false;
     EXT_CYCLES
@@ -201,7 +208,8 @@ fn execute_clr_ea<T>(
 where
     T: M68kDebugProbe,
 {
-    cpu.write_ea(bus, dest, size, 0)?;
+    let (_, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
+    cpu.write_ea(bus, write_back, size, 0)?;
     cpu.state.sr.negative = false;
     cpu.state.sr.zero = true;
     cpu.state.sr.overflow = false;
@@ -229,9 +237,9 @@ fn execute_neg_ea<T>(
 where
     T: M68kDebugProbe,
 {
-    let source = cpu.read_ea(bus, dest, size)?;
+    let (source, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = 0u32.wrapping_sub(source);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     cpu.update_flags_sub(source, 0, result, size);
     Ok(NEG_REG_CYCLES)
 }
@@ -277,9 +285,9 @@ fn execute_negx_ea<T>(
 where
     T: M68kDebugProbe,
 {
-    let source = cpu.read_ea(bus, dest, size)?;
+    let (source, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = execute_negx_result(cpu, source, size);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     Ok(NEGX_REG_CYCLES)
 }
 
@@ -307,9 +315,9 @@ fn execute_not_ea<T>(
 where
     T: M68kDebugProbe,
 {
-    let source = cpu.read_ea(bus, dest, size)?;
+    let (source, write_back) = cpu.read_ea_for_modify(bus, dest, size)?;
     let result = (!source) & cpu.mask_for_size(size);
-    cpu.write_ea(bus, dest, size, result)?;
+    cpu.write_ea(bus, write_back, size, result)?;
     let sign_bit = cpu.sign_bit(size);
     cpu.state.sr.negative = (result & sign_bit) != 0;
     cpu.state.sr.zero = result == 0;
@@ -334,7 +342,8 @@ fn execute_nbcd<T>(
 where
     T: M68kDebugProbe,
 {
-    let source = cpu.read_ea(bus, dest, OperandSize::Byte)? as u8;
+    let (source_val, write_back) = cpu.read_ea_for_modify(bus, dest, OperandSize::Byte)?;
+    let source = source_val as u8;
     let extend_in = u8::from(cpu.state.sr.extend);
     let decimal = bcd_byte_to_decimal(source);
     let subtrahend = decimal.wrapping_add(extend_in);
@@ -346,7 +355,7 @@ where
     };
 
     let result = decimal_to_bcd_byte(result_decimal);
-    cpu.write_ea(bus, dest, OperandSize::Byte, u32::from(result))?;
+    cpu.write_ea(bus, write_back, OperandSize::Byte, u32::from(result))?;
 
     cpu.state.sr.negative = (result & 0x80) != 0;
     if result != 0 {
@@ -648,24 +657,44 @@ where
     Ok(JSR_ABS_LONG_CYCLES)
 }
 
-fn execute_jmp<T>(cpu: &mut M68k<T>, address: EffectiveAddress) -> u32
+fn execute_jmp<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    address: EffectiveAddress,
+) -> Result<u32, M68kError>
 where
     T: M68kDebugProbe,
 {
     let target = match address {
-        EffectiveAddress::AddrIndirect(n) => cpu.state.registers.a[n],
+        EffectiveAddress::AddrIndirect(n) => cpu.read_addr_reg(n),
         EffectiveAddress::AddrDisplace { reg, displacement } => {
-            cpu.state.registers.a[reg].wrapping_add(displacement as u32)
+            M68k::<T>::apply_displacement(cpu.read_addr_reg(reg), displacement)
         }
-        EffectiveAddress::AddrIndex(addr)
-        | EffectiveAddress::AbsShort(addr)
+        EffectiveAddress::AddrIndex(indexed) => cpu.resolve_brief_indexed_address(indexed),
+        EffectiveAddress::AbsShort(addr)
         | EffectiveAddress::AbsLong(addr)
-        | EffectiveAddress::PcDisplace(addr)
-        | EffectiveAddress::PcIndex(addr) => addr,
-        _ => return ILLEGAL_ENTRY_CYCLES,
+        | EffectiveAddress::PcDisplace(addr) => addr,
+        EffectiveAddress::PcIndex(indexed) => cpu.resolve_brief_indexed_address(indexed),
+        _ => return Ok(ILLEGAL_ENTRY_CYCLES),
     };
+
+    let _ = cpu
+        .read_aligned16(bus, target)
+        .map_err(|error| match error {
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                ..
+            } => M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation: OperationKind::new().with_is_fetch(true),
+            },
+            other => other,
+        })?;
+
     cpu.state.registers.pc = target;
-    JMP_CYCLES
+    Ok(JMP_CYCLES)
 }
 
 fn execute_pea<T>(
@@ -690,11 +719,14 @@ fn execute_link<T>(
 where
     T: M68kDebugProbe,
 {
-    let old_an = cpu.state.registers.a[register];
+    let old_an = cpu.read_addr_reg(register);
     cpu.push32(bus, old_an)?;
-    let new_a7 = cpu.state.registers.a[7];
-    cpu.state.registers.a[register] = new_a7;
-    cpu.state.registers.a[7] = (new_a7 as i32).wrapping_add(i32::from(displacement)) as u32;
+    let new_sp = cpu.active_sp();
+    cpu.write_addr_reg(register, new_sp);
+    cpu.write_addr_reg(
+        7,
+        (new_sp as i32).wrapping_add(i32::from(displacement)) as u32,
+    );
     Ok(LINK_CYCLES)
 }
 
@@ -706,14 +738,14 @@ fn execute_unlk<T>(
 where
     T: M68kDebugProbe,
 {
-    let frame_ptr = cpu.state.registers.a[register];
+    let frame_ptr = cpu.read_addr_reg(register);
     let restored_an = cpu.read_ea(
         bus,
         EffectiveAddress::AddrIndirect(register),
         OperandSize::Long,
     )?;
-    cpu.state.registers.a[register] = restored_an;
-    cpu.state.registers.a[7] = frame_ptr.wrapping_add(4);
+    cpu.write_addr_reg(register, restored_an);
+    cpu.write_addr_reg(7, frame_ptr.wrapping_add(4));
     Ok(UNLK_CYCLES)
 }
 
@@ -732,11 +764,25 @@ where
     if !cpu.require_supervisor(bus, start_pc)? {
         return Ok(PRIVILEGE_VIOLATION_ENTRY_CYCLES);
     }
-
-    let restored_sr = cpu.pop16(bus)?;
-    let restored_pc = cpu.pop32(bus)?;
-    cpu.restore_status_register(restored_sr);
-    cpu.state.registers.pc = restored_pc;
+    if cpu.last_exception_frame_was_address_error {
+        // Address-error 14-byte frame layout (low -> high):
+        //   status_word (2), fault_address (4), opcode (2), SR (2), PC (4)
+        // The top-of-stack holds the status_word, but RTE must restore the
+        // SR and PC located 8 and 10 bytes above SP respectively.
+        let sp = cpu.active_sp();
+        let restored_sr = cpu.read_aligned16(bus, sp.wrapping_add(8))?;
+        let restored_pc = cpu.read_aligned32(bus, sp.wrapping_add(10))?;
+        // Advance the stack pointer past the entire 14-byte frame.
+        cpu.set_active_sp(sp.wrapping_add(14));
+        cpu.restore_status_register(restored_sr);
+        cpu.state.registers.pc = restored_pc;
+        cpu.last_exception_frame_was_address_error = false;
+    } else {
+        let restored_sr = cpu.pop16(bus)?;
+        let restored_pc = cpu.pop32(bus)?;
+        cpu.restore_status_register(restored_sr);
+        cpu.state.registers.pc = restored_pc;
+    }
     Ok(RTE_CYCLES)
 }
 
@@ -799,7 +845,7 @@ fn execute_line_exception<T>(
 where
     T: M68kDebugProbe,
 {
-    cpu.enter_exception(bus, vector, None)?;
+    cpu.enter_exception_with_pc_override(bus, vector, None, Some(start_pc))?;
     cpu.emit_debug_event(M68kDebugEvent::ExceptionEntered {
         vector,
         pc: start_pc,
@@ -834,7 +880,8 @@ fn execute_shift_rotate_ea<T>(
 where
     T: M68kDebugProbe,
 {
-    let source = cpu.read_ea(bus, dest, OperandSize::Word)? & 0xffff;
+    let (source_value, write_back) = cpu.read_ea_for_modify(bus, dest, OperandSize::Word)?;
+    let source = source_value & 0xffff;
     let msb = (source & 0x8000) != 0;
     let lsb = (source & 0x0001) != 0;
 
@@ -870,7 +917,7 @@ where
         }
     };
 
-    cpu.write_ea(bus, dest, OperandSize::Word, result)?;
+    cpu.write_ea(bus, write_back, OperandSize::Word, result)?;
     cpu.state.sr.negative = (result & 0x8000) != 0;
     cpu.state.sr.zero = (result & 0xffff) == 0;
     cpu.state.sr.overflow = overflow;
@@ -891,7 +938,7 @@ fn execute_illegal<T>(
 where
     T: M68kDebugProbe,
 {
-    cpu.enter_exception(bus, 4, None)?;
+    cpu.enter_exception_with_pc_override(bus, 4, None, Some(start_pc))?;
     cpu.emit_debug_event(M68kDebugEvent::ExceptionEntered {
         vector: 4,
         pc: start_pc,
@@ -2296,6 +2343,47 @@ mod tests {
             .expect("register inspection succeeds");
         // PC should be at or past 0x120
         assert!(registers.pc >= 0x120);
+    }
+
+    #[test]
+    fn execute_cycles_reports_address_error_for_odd_jmp_target() {
+        let mut bus = TestBus::with_program(&[
+            (0x00, 0x00),
+            (0x01, 0x00),
+            (0x02, 0x20),
+            (0x03, 0x00),
+            (0x04, 0x00),
+            (0x05, 0x00),
+            (0x06, 0x01),
+            (0x07, 0x00),
+            // Vector 3 -> 0x0120
+            (0x0c, 0x00),
+            (0x0d, 0x00),
+            (0x0e, 0x01),
+            (0x0f, 0x20),
+            // JMP (A2)
+            (0x100, 0x4e),
+            (0x101, 0xd2),
+            // Handler NOP
+            (0x120, 0x4e),
+            (0x121, 0x71),
+        ]);
+        let mut core = TestM68k::new();
+
+        core.reset(&mut bus).expect("reset succeeds");
+        let mut snapshot = core.save_state().expect("save state succeeds");
+        snapshot[46..50].copy_from_slice(&0x0000_0201_u32.to_be_bytes());
+        core.load_state(&snapshot).expect("load state succeeds");
+
+        let consumed = core
+            .execute_cycles(&mut bus, ADDRESS_ERROR_ENTRY_CYCLES)
+            .expect("address error is entered as an exception");
+
+        assert_eq!(consumed, ADDRESS_ERROR_ENTRY_CYCLES);
+        let regs = core
+            .debug_registers()
+            .expect("register inspection succeeds");
+        assert_eq!(regs.pc, 0x0000_0120);
     }
 
     #[test]

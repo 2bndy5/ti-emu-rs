@@ -1,4 +1,7 @@
-use super::{ADDRESS_ERROR_ENTRY_CYCLES, INTERRUPT_ENTRY_CYCLES, NOP_CYCLES, TRAP_ENTRY_CYCLES};
+use super::{
+    ADDRESS_ERROR_ENTRY_CYCLES, INTERRUPT_ENTRY_CYCLES, NOP_CYCLES, TRACE_ENTRY_CYCLES,
+    TRAP_ENTRY_CYCLES,
+};
 use crate::{M68kCore, M68kError, M68kModel};
 
 extern crate std;
@@ -179,6 +182,53 @@ fn trap_entry_builds_sr_then_pc_stack_frame() {
     assert_eq!(consumed, TRAP_ENTRY_CYCLES);
     assert_eq!(bus.read_be_u16(0x1ffa), 0x2700);
     assert_eq!(bus.read_be_u32(0x1ffc), 0x0000_0102);
+}
+
+#[test]
+fn trace_entry_builds_sr_then_pc_stack_frame() {
+    let mut bus = TestBus::with_program(&[
+        (0x00, 0x00),
+        (0x01, 0x00),
+        (0x02, 0x20),
+        (0x03, 0x00),
+        (0x04, 0x00),
+        (0x05, 0x00),
+        (0x06, 0x01),
+        (0x07, 0x00),
+        (0x24, 0x00),
+        (0x25, 0x00),
+        (0x26, 0x01),
+        (0x27, 0x20),
+        (0x100, 0x4e),
+        (0x101, 0x71),
+        (0x120, 0x4e),
+        (0x121, 0x71),
+    ]);
+    let mut core = TestM68k::new();
+
+    core.reset(&mut bus).expect("reset succeeds");
+    let mut snapshot = core.save_state().expect("save state succeeds");
+    set_snapshot_sr(&mut snapshot, 0xa000);
+    core.load_state(&snapshot).expect("load state succeeds");
+
+    let first = core
+        .execute_cycles(&mut bus, NOP_CYCLES)
+        .expect("first instruction executes");
+    assert_eq!(first, NOP_CYCLES);
+
+    let consumed = core
+        .execute_cycles(&mut bus, TRACE_ENTRY_CYCLES)
+        .expect("pending trace exception is serviced");
+
+    assert_eq!(consumed, TRACE_ENTRY_CYCLES);
+    assert_eq!(bus.read_be_u16(0x1ffa), 0xa000);
+    assert_eq!(bus.read_be_u32(0x1ffc), 0x0000_0102);
+
+    let snapshot_after = core.save_state().expect("save state succeeds");
+    assert_eq!(
+        u16::from_be_bytes([snapshot_after[82], snapshot_after[83]]),
+        0x2000
+    );
 }
 
 #[test]

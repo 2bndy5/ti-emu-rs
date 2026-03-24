@@ -1,7 +1,8 @@
 use super::{
     constants::*,
     instructions::{
-        BitOperation, DecodedInstruction, EffectiveAddress, OperandSize, ShiftCount, ShiftKind,
+        BitOperation, BriefIndexedAddress, BriefIndexedBase, DecodedInstruction,
+        EffectiveAddress, OperandSize, ShiftCount, ShiftKind,
     },
 };
 use crate::{M68k, M68kBus, M68kDebugProbe, M68kError, error::OperationKind};
@@ -71,15 +72,33 @@ where
         match ea {
             EffectiveAddress::AddrIndirect(n) => Ok(self.read_addr_reg(n)),
             EffectiveAddress::AddrDisplace { reg, displacement } => {
-                Ok(self.read_addr_reg(reg).wrapping_add(displacement as u32))
+                Ok(Self::apply_displacement(self.read_addr_reg(reg), displacement))
             }
-            EffectiveAddress::AddrIndex(addr)
-            | EffectiveAddress::AbsShort(addr)
+            EffectiveAddress::AddrIndex(indexed) => Ok(self.resolve_brief_indexed_address(indexed)),
+            EffectiveAddress::AbsShort(addr)
             | EffectiveAddress::AbsLong(addr)
-            | EffectiveAddress::PcDisplace(addr)
-            | EffectiveAddress::PcIndex(addr) => Ok(addr),
+            | EffectiveAddress::PcDisplace(addr) => Ok(addr),
+            EffectiveAddress::PcIndex(indexed) => Ok(self.resolve_brief_indexed_address(indexed)),
             _ => Err(M68kError::Unsupported("invalid LEA source")),
         }
+    }
+
+    fn resolve_brief_indexed_address(&self, indexed: BriefIndexedAddress) -> u32 {
+        let base = match indexed.base {
+            BriefIndexedBase::AddrReg(reg) => self.read_addr_reg(reg),
+            BriefIndexedBase::Pc(pc) => pc,
+        };
+        let raw_index = if indexed.index_is_address {
+            self.read_addr_reg(indexed.index_reg)
+        } else {
+            self.state.registers.d[indexed.index_reg]
+        };
+        let index_value = if indexed.index_long {
+            raw_index
+        } else {
+            (raw_index as u16 as i16) as u32
+        };
+        Self::apply_displacement(base, indexed.displacement).wrapping_add(index_value)
     }
 
     fn mask_for_size(&self, size: OperandSize) -> u32 {
@@ -144,19 +163,23 @@ where
             OperandSize::Byte
         };
 
-        let value = self.read_ea(bus, dest, size)?;
+        if operation == BitOperation::Test {
+            let value = self.read_ea(bus, dest, size)?;
+            self.update_bit_test_zero(value, bit);
+            return Ok(());
+        }
+
+        let (value, write_back) = self.read_ea_for_modify(bus, dest, size)?;
         self.update_bit_test_zero(value, bit);
 
-        let next = match operation {
-            BitOperation::Test => None,
-            BitOperation::Change => Some(value ^ (1u32 << bit)),
-            BitOperation::Clear => Some(value & !(1u32 << bit)),
-            BitOperation::Set => Some(value | (1u32 << bit)),
+        let new_value = match operation {
+            BitOperation::Change => value ^ (1u32 << bit),
+            BitOperation::Clear => value & !(1u32 << bit),
+            BitOperation::Set => value | (1u32 << bit),
+            BitOperation::Test => unreachable!("handled above"),
         };
 
-        if let Some(new_value) = next {
-            self.write_ea(bus, dest, size, new_value)?;
-        }
+        self.write_ea(bus, write_back, size, new_value)?;
 
         Ok(())
     }
@@ -179,115 +202,110 @@ where
         let val = self.state.registers.d[dest_reg] & mask;
 
         if count == 0 {
-            // Zero count: N/Z reflect operand, C=0, V=0, X unchanged.
+            // Zero count: operand unchanged, N/Z recomputed, V cleared.
+            // For ROXL/ROXR, C mirrors X; for others, C is cleared.
             self.state.sr.negative = (val & sign_bit) != 0;
             self.state.sr.zero = val == 0;
             self.state.sr.overflow = false;
-            self.state.sr.carry = false;
+            self.state.sr.carry = if matches!(kind, ShiftKind::Roxl | ShiftKind::Roxr) {
+                self.state.sr.extend
+            } else {
+                false
+            };
             return;
         }
 
-        let (result, carry, overflow) = match kind {
+        let (result, carry, overflow, extend) = match kind {
             ShiftKind::Asl => {
-                let effective = count.min(width);
-                // V = 1 if the sign bit changes at any point during the shift.
-                let orig_sign = (val & sign_bit) != 0;
-                let mut v = false;
-                let mut tmp = val;
-                for _ in 0..effective {
-                    tmp = (tmp << 1) & mask;
-                    v |= ((tmp & sign_bit) != 0) != orig_sign;
+                let mut result = val;
+                let mut carry = false;
+                let mut overflow = false;
+                for _ in 0..count {
+                    let old_msb = (result & sign_bit) != 0;
+                    result = (result << 1) & mask;
+                    let new_msb = (result & sign_bit) != 0;
+                    carry = old_msb;
+                    overflow |= old_msb != new_msb;
                 }
-                let c = if effective <= width {
-                    (val.wrapping_shr(width - effective)) & 1 != 0
-                } else {
-                    false
-                };
-                (tmp, c, v)
+                (result, carry, overflow, carry)
             }
             ShiftKind::Lsl => {
-                let effective = count.min(width);
-                let c = if effective <= width {
-                    (val.wrapping_shr(width - effective)) & 1 != 0
-                } else {
-                    false
-                };
-                let result = if effective >= width {
-                    0
-                } else {
-                    (val << effective) & mask
-                };
-                (result, c, false)
+                let mut result = val;
+                let mut carry = false;
+                for _ in 0..count {
+                    carry = (result & sign_bit) != 0;
+                    result = (result << 1) & mask;
+                }
+                (result, carry, false, carry)
             }
             ShiftKind::Asr => {
-                let effective = count.min(width);
-                // Sign-extend within the operand size.
-                let signed_val = match size {
-                    OperandSize::Byte => (val as u8 as i8 as i32) as u32,
-                    OperandSize::Word => (val as u16 as i16 as i32) as u32,
-                    OperandSize::Long => val,
-                };
-                let c = (signed_val.wrapping_shr(effective - 1)) & 1 != 0;
-                let shifted = if effective >= width {
-                    if (signed_val & sign_bit) != 0 {
-                        mask
-                    } else {
-                        0
-                    }
-                } else {
-                    (signed_val >> effective) & mask
-                };
-                (shifted, c, false)
+                let mut result = val;
+                let mut carry = false;
+                for _ in 0..count {
+                    let msb = (result & sign_bit) != 0;
+                    carry = (result & 1) != 0;
+                    result = (result >> 1) | if msb { sign_bit } else { 0 };
+                }
+                (result & mask, carry, false, carry)
             }
             ShiftKind::Lsr => {
-                let effective = count.min(width);
-                let c = (val.wrapping_shr(effective - 1)) & 1 != 0;
-                let result = if effective >= width {
-                    0
-                } else {
-                    val >> effective
-                };
-                (result, c, false)
+                let mut result = val;
+                let mut carry = false;
+                for _ in 0..count {
+                    carry = (result & 1) != 0;
+                    result >>= 1;
+                }
+                (result, carry, false, carry)
             }
             ShiftKind::Roxl => {
                 let mut result = val;
                 let mut x = self.state.sr.extend;
-                for _ in 0..count {
+                let ring = width + 1;
+                let effective = count % ring;
+                let steps = if effective == 0 { ring } else { effective };
+                for _ in 0..steps {
                     let new_x = (result & sign_bit) != 0;
                     result = ((result << 1) & mask) | u32::from(u8::from(x));
                     x = new_x;
                 }
-                (result, x, false)
+                (result, x, false, x)
             }
             ShiftKind::Roxr => {
                 let mut result = val;
                 let mut x = self.state.sr.extend;
-                for _ in 0..count {
+                let ring = width + 1;
+                let effective = count % ring;
+                let steps = if effective == 0 { ring } else { effective };
+                for _ in 0..steps {
                     let new_x = (result & 1) != 0;
                     result = (result >> 1) | (u32::from(u8::from(x)) << (width - 1));
                     x = new_x;
                 }
-                (result, x, false)
+                (result, x, false, x)
             }
             ShiftKind::Rol => {
+                let mut result = val;
                 let effective = count % width;
-                let shifted = if effective == 0 {
-                    val
-                } else {
-                    ((val << effective) | (val >> (width - effective))) & mask
-                };
-                let c = shifted & 1 != 0;
-                (shifted, c, false)
+                let steps = if effective == 0 { width } else { effective };
+                let mut carry = false;
+                for _ in 0..steps {
+                    let old_msb = (result & sign_bit) != 0;
+                    result = ((result << 1) & mask) | u32::from(u8::from(old_msb));
+                    carry = old_msb;
+                }
+                (result, carry, false, self.state.sr.extend)
             }
             ShiftKind::Ror => {
+                let mut result = val;
                 let effective = count % width;
-                let shifted = if effective == 0 {
-                    val
-                } else {
-                    ((val >> effective) | (val << (width - effective))) & mask
-                };
-                let c = (shifted & sign_bit) != 0;
-                (shifted, c, false)
+                let steps = if effective == 0 { width } else { effective };
+                let mut carry = false;
+                for _ in 0..steps {
+                    let old_lsb = (result & 1) != 0;
+                    result = (result >> 1) | (u32::from(u8::from(old_lsb)) << (width - 1));
+                    carry = old_lsb;
+                }
+                (result, carry, false, self.state.sr.extend)
             }
         };
 
@@ -296,10 +314,7 @@ where
         self.state.sr.zero = (result & mask) == 0;
         self.state.sr.overflow = overflow;
         self.state.sr.carry = carry;
-        // Extend flag = carry for all shifts except zero-count case (handled above).
-        if !matches!(kind, ShiftKind::Rol | ShiftKind::Ror) {
-            self.state.sr.extend = carry;
-        }
+        self.state.sr.extend = extend;
     }
 
     /// Return the byte increment for pre-decrement / post-increment addressing.
@@ -375,7 +390,7 @@ where
                     })
             }
             EffectiveAddress::AddrDisplace { reg, displacement } => {
-                let addr = self.read_addr_reg(reg).wrapping_add(displacement as u32);
+                let addr = Self::apply_displacement(self.read_addr_reg(reg), displacement);
                 self.read_operand(bus, addr, size)
                     .map_err(|error| match error {
                         M68kError::CpuAddressError {
@@ -392,7 +407,8 @@ where
                         other => other,
                     })
             }
-            EffectiveAddress::AddrIndex(addr) => {
+            EffectiveAddress::AddrIndex(indexed) => {
+                let addr = self.resolve_brief_indexed_address(indexed);
                 self.read_operand(bus, addr, size)
                     .map_err(|error| match error {
                         M68kError::CpuAddressError {
@@ -421,13 +437,15 @@ where
                             address,
                             access_size,
                             operation: OperationKind::new()
+                                .with_is_read(true)
                                 .with_is_read_pc(true)
                                 .with_is_displace(true),
                         },
                         other => other,
                     })
             }
-            EffectiveAddress::PcIndex(addr) => {
+            EffectiveAddress::PcIndex(indexed) => {
+                let addr = self.resolve_brief_indexed_address(indexed);
                 self.read_operand(bus, addr, size)
                     .map_err(|error| match error {
                         M68kError::CpuAddressError {
@@ -438,6 +456,7 @@ where
                             address,
                             access_size,
                             operation: OperationKind::new()
+                                .with_is_read(true)
                                 .with_is_read_pc(true)
                                 .with_is_index(true),
                         },
@@ -480,23 +499,123 @@ where
                 Ok(())
             }
             EffectiveAddress::AddrPreDec(n) => {
-                let addr = self.read_addr_reg(n).wrapping_sub(Self::ea_step(n, size));
-                self.write_addr_reg(n, addr);
-                self.write_operand(bus, addr, size, value)
+                let original = self.read_addr_reg(n);
+                let addr = original.wrapping_sub(Self::ea_step(n, size));
+                if size == OperandSize::Long {
+                    // 68000 long predecrement writes fault on the first word access
+                    // address (An-2) before the full An-4 commit sequence.
+                    self.ensure_alignment(
+                        original.wrapping_sub(2),
+                        OperandSize::Word,
+                        OperationKind::new().with_is_write(true).with_is_predec(true),
+                    )?;
+                    self.write_operand(bus, addr, size, value)
+                        .map_err(|error| match error {
+                            M68kError::CpuAddressError {
+                                address,
+                                access_size,
+                                ..
+                            } => M68kError::CpuAddressError {
+                                address,
+                                access_size,
+                                operation: OperationKind::new()
+                                    .with_is_write(true)
+                                    .with_is_predec(true),
+                            },
+                            other => other,
+                        })?;
+                    self.write_addr_reg(n, addr);
+                    Ok(())
+                } else {
+                    self.write_addr_reg(n, addr);
+                    self.write_operand(bus, addr, size, value)
+                        .map_err(|error| match error {
+                            M68kError::CpuAddressError {
+                                address,
+                                access_size,
+                                ..
+                            } => M68kError::CpuAddressError {
+                                address,
+                                access_size,
+                                operation: OperationKind::new()
+                                    .with_is_write(true)
+                                    .with_is_predec(true),
+                            },
+                            other => other,
+                        })
+                }
             }
             EffectiveAddress::AddrDisplace { reg, displacement } => {
-                let addr = self.read_addr_reg(reg).wrapping_add(displacement as u32);
-                self.write_operand(bus, addr, size, value)
+                let addr = Self::apply_displacement(self.read_addr_reg(reg), displacement);
+                self.write_operand(bus, addr, size, value).map_err(|error| match error {
+                    M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        ..
+                    } => M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        operation: OperationKind::new()
+                            .with_is_write(true)
+                            .with_is_displace(true),
+                    },
+                    other => other,
+                })
             }
-            EffectiveAddress::AddrIndex(addr)
-            | EffectiveAddress::AbsShort(addr)
-            | EffectiveAddress::AbsLong(addr) => self.write_operand(bus, addr, size, value),
-            EffectiveAddress::PcDisplace(addr)
-            | EffectiveAddress::PcIndex(addr)
-            | EffectiveAddress::Immediate(addr) => {
+            EffectiveAddress::AddrIndex(indexed) => {
+                let addr = self.resolve_brief_indexed_address(indexed);
+                self.write_operand(bus, addr, size, value).map_err(|error| match error {
+                    M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        ..
+                    } => M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        operation: OperationKind::new().with_is_write(true).with_is_index(true),
+                    },
+                    other => other,
+                })
+            }
+            EffectiveAddress::AbsShort(addr) => {
+                self.write_operand(bus, addr, size, value).map_err(|error| match error {
+                    M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        ..
+                    } => M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        operation: OperationKind::new()
+                            .with_is_write(true)
+                            .with_is_abs_short(true),
+                    },
+                    other => other,
+                })
+            }
+            EffectiveAddress::AbsLong(addr) => {
+                self.write_operand(bus, addr, size, value).map_err(|error| match error {
+                    M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        ..
+                    } => M68kError::CpuAddressError {
+                        address,
+                        access_size,
+                        operation: OperationKind::new()
+                            .with_is_write(true)
+                            .with_is_abs_long(true),
+                    },
+                    other => other,
+                })
+            }
+            EffectiveAddress::PcDisplace(addr) | EffectiveAddress::Immediate(addr) => {
                 // Writing to PC-relative or immediate is not architecturally valid.
                 Err(M68kError::AddressNotWriteable(addr))
             }
+            EffectiveAddress::PcIndex(indexed) => Err(M68kError::AddressNotWriteable(
+                self.resolve_brief_indexed_address(indexed),
+            )),
         }
     }
 
@@ -579,7 +698,7 @@ where
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
             EffectiveAddress::AddrDisplace { reg, displacement } => {
-                let addr = self.read_addr_reg(reg).wrapping_add(displacement as u32);
+                let addr = Self::apply_displacement(self.read_addr_reg(reg), displacement);
                 let value = self
                     .read_operand(bus, addr, size)
                     .map_err(|error| match error {
@@ -599,7 +718,8 @@ where
                     })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
-            EffectiveAddress::AddrIndex(addr) => {
+            EffectiveAddress::AddrIndex(indexed) => {
+                let addr = self.resolve_brief_indexed_address(indexed);
                 let value = self
                     .read_operand(bus, addr, size)
                     .map_err(|error| match error {
@@ -659,9 +779,12 @@ where
                     })?;
                 Ok((value, EffectiveAddress::AbsLong(addr)))
             }
-            EffectiveAddress::PcDisplace(addr)
-            | EffectiveAddress::PcIndex(addr)
-            | EffectiveAddress::Immediate(addr) => Err(M68kError::AddressNotWriteable(addr)),
+            EffectiveAddress::PcDisplace(addr) | EffectiveAddress::Immediate(addr) => {
+                Err(M68kError::AddressNotWriteable(addr))
+            }
+            EffectiveAddress::PcIndex(indexed) => Err(M68kError::AddressNotWriteable(
+                self.resolve_brief_indexed_address(indexed),
+            )),
         }
     }
 }

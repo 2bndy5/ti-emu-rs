@@ -5,8 +5,8 @@ use super::super::{DecodedInstruction, EffectiveAddress, OperandSize};
 use super::{
     DIRECTION_BIT, EA_MODE_ADDRESS_POST_INCREMENT, EA_MODE_ADDRESS_PRE_DECREMENT,
     EA_MODE_ADDRESS_REGISTER, EA_MODE_DATA_REGISTER, LOW_NIBBLE_MASK, OpcodeWord,
-    REGISTER_MEMORY_FORM_BIT, SHIFT_COUNT_FROM_REGISTER_BIT, SHIFT_IMMEDIATE_EIGHT, SIZE_CODE_LONG,
-    SIZE_CODE_WORD, decode_standard_size, opcode_matches,
+    REGISTER_MEMORY_FORM_BIT, SHIFT_COUNT_FROM_REGISTER_BIT, SHIFT_IMMEDIATE_EIGHT,
+    decode_standard_size, opcode_matches,
 };
 
 const NOP_OPCODE: u16 = 0x4e71;
@@ -396,9 +396,9 @@ where
 fn decode_ext(opcode: u16) -> DecodedInstruction {
     let op = OpcodeWord::from_bits(opcode);
     let register = op.reg() as usize;
-    let size = match op.size_code() {
-        SIZE_CODE_WORD => OperandSize::Word,
-        SIZE_CODE_LONG => OperandSize::Long,
+    let size = match op.op_mode() {
+        2 => OperandSize::Word,
+        3 => OperandSize::Long,
         _ => return DecodedInstruction::Illegal(opcode),
     };
     DecodedInstruction::ExtReg { register, size }

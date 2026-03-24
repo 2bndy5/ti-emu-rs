@@ -20,6 +20,21 @@ pub(super) enum ShiftCount {
     Register(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BriefIndexedBase {
+    AddrReg(usize),
+    Pc(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BriefIndexedAddress {
+    pub base: BriefIndexedBase,
+    pub index_is_address: bool,
+    pub index_reg: usize,
+    pub index_long: bool,
+    pub displacement: i16,
+}
+
 /// A fully-decoded M68000 effective address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EffectiveAddress {
@@ -36,7 +51,7 @@ pub(super) enum EffectiveAddress {
     /// Mode 101 — address register indirect with 16-bit displacement: d16(An)
     AddrDisplace { reg: usize, displacement: i16 },
     /// Mode 110 — address register indirect with index: d8(An,Xn)
-    AddrIndex(u32),
+    AddrIndex(BriefIndexedAddress),
     /// Mode 111/000 — absolute short (sign-extended to 32 bits).
     AbsShort(u32),
     /// Mode 111/001 — absolute long.
@@ -44,7 +59,7 @@ pub(super) enum EffectiveAddress {
     /// Mode 111/010 — PC-relative with displacement (pre-computed absolute address).
     PcDisplace(u32),
     /// Mode 111/011 — PC-relative with index: d8(PC,Xn)
-    PcIndex(u32),
+    PcIndex(BriefIndexedAddress),
     /// Mode 111/100 — immediate operand.
     Immediate(u32),
 }

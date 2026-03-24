@@ -287,19 +287,27 @@ fn execute_abcd_value<T>(cpu: &mut M68k<T>, source: u8, dest: u8) -> u8
 where
     T: M68kDebugProbe,
 {
-    let extend_in = u16::from(u8::from(cpu.state.sr.extend));
-    let source_decimal = u16::from(bcd_byte_to_decimal(source));
-    let dest_decimal = u16::from(bcd_byte_to_decimal(dest));
-    let sum = source_decimal + dest_decimal + extend_in;
-    let carry = sum >= 100;
-    let result = decimal_to_bcd_byte(if carry { (sum - 100) as u8 } else { sum as u8 });
+    let extend_in = u8::from(cpu.state.sr.extend);
+    let low = u16::from(source & 0x0f) + u16::from(dest & 0x0f) + u16::from(extend_in);
+    let mut sum = u16::from(source) + u16::from(dest) + u16::from(extend_in);
+    let pre_adjust = (sum & 0x00ff) as u8;
+
+    if low > 0x09 {
+        sum = sum.wrapping_add(0x06);
+    }
+
+    let carry = sum > 0x9f;
+    if carry {
+        sum = sum.wrapping_add(0x60);
+    }
+    let result = (sum & 0x00ff) as u8;
 
     cpu.state.sr.negative = (result & 0x80) != 0;
     // Z flag is cleared if result is non-zero
     if result != 0 {
         cpu.state.sr.zero = false;
     }
-    // V flag is unchanged for ABCD
+    cpu.state.sr.overflow = (pre_adjust & 0x80) == 0 && (result & 0x80) != 0;
     cpu.state.sr.carry = carry;
     cpu.state.sr.extend = carry;
 
@@ -328,7 +336,7 @@ where
     if result != 0 {
         cpu.state.sr.zero = false;
     }
-    // V flag is unchanged for SBCD
+    cpu.state.sr.overflow = false;
     cpu.state.sr.carry = borrow;
     cpu.state.sr.extend = borrow;
 
@@ -410,6 +418,9 @@ where
 
     if value < 0 {
         cpu.state.sr.negative = true;
+        cpu.state.sr.zero = false;
+        cpu.state.sr.overflow = false;
+        cpu.state.sr.carry = false;
         cpu.enter_exception(bus, 6, None)?;
         cpu.emit_debug_event(M68kDebugEvent::ExceptionEntered {
             vector: 6,
@@ -420,6 +431,9 @@ where
 
     if value > upper {
         cpu.state.sr.negative = false;
+        cpu.state.sr.zero = false;
+        cpu.state.sr.overflow = false;
+        cpu.state.sr.carry = false;
         cpu.enter_exception(bus, 6, None)?;
         cpu.emit_debug_event(M68kDebugEvent::ExceptionEntered {
             vector: 6,
@@ -427,6 +441,11 @@ where
         })?;
         return Ok(TRAP_ENTRY_CYCLES);
     }
+
+    cpu.state.sr.negative = false;
+    cpu.state.sr.zero = false;
+    cpu.state.sr.overflow = false;
+    cpu.state.sr.carry = false;
 
     Ok(CHK_CYCLES)
 }
@@ -558,7 +577,9 @@ where
     let source = cpu.read_data_reg_sized(source_reg, size);
     let dest = cpu.read_data_reg_sized(dest_reg, size);
     let result = dest.wrapping_sub(source);
+    let extend = cpu.state.sr.extend;
     cpu.update_flags_sub(source, dest, result, size);
+    cpu.state.sr.extend = extend;
     CMP_CYCLES
 }
 
@@ -575,7 +596,9 @@ where
     let source = cpu.read_ea(bus, source, size)?;
     let dest = cpu.read_data_reg_sized(dest_reg, size);
     let result = dest.wrapping_sub(source);
+    let extend = cpu.state.sr.extend;
     cpu.update_flags_sub(source, dest, result, size);
+    cpu.state.sr.extend = extend;
     Ok(CMP_CYCLES)
 }
 
@@ -592,7 +615,9 @@ where
     let source = value & cpu.mask_for_size(size);
     let dest_value = cpu.read_ea(bus, dest, size)?;
     let result = dest_value.wrapping_sub(source);
+    let extend = cpu.state.sr.extend;
     cpu.update_flags_sub(source, dest_value, result, size);
+    cpu.state.sr.extend = extend;
     Ok(CMP_CYCLES)
 }
 
@@ -606,11 +631,52 @@ fn execute_cmpm<T>(
 where
     T: M68kDebugProbe,
 {
-    let source = cpu.read_ea(bus, EffectiveAddress::AddrPostInc(source_reg), size)?;
-    let dest = cpu.read_ea(bus, EffectiveAddress::AddrPostInc(dest_reg), size)?;
+    let source = read_cmpm_postinc_operand(cpu, bus, source_reg, size, 2, 2, true)?;
+    let dest = read_cmpm_postinc_operand(cpu, bus, dest_reg, size, 0, 0, true)?;
     let result = dest.wrapping_sub(source);
+    let extend = cpu.state.sr.extend;
     cpu.update_flags_sub(source, dest, result, size);
+    cpu.state.sr.extend = extend;
     Ok(CMP_CYCLES)
+}
+
+fn read_cmpm_postinc_operand<T>(
+    cpu: &mut M68k<T>,
+    bus: &mut dyn M68kBus,
+    register: usize,
+    size: OperandSize,
+    word_fault_increment: u32,
+    long_fault_increment: u32,
+    tag_dn_ea: bool,
+) -> Result<u32, M68kError>
+where
+    T: M68kDebugProbe,
+{
+    let addr = cpu.read_addr_reg(register);
+    let value = cpu.read_operand(bus, addr, size).map_err(|error| match error {
+        M68kError::CpuAddressError {
+            address,
+            access_size,
+            ..
+        } => {
+            if access_size == 16 && word_fault_increment != 0 {
+                cpu.write_addr_reg(register, addr.wrapping_add(word_fault_increment));
+            } else if access_size == 32 && size == OperandSize::Long && long_fault_increment != 0 {
+                cpu.write_addr_reg(register, addr.wrapping_add(long_fault_increment));
+            }
+            M68kError::CpuAddressError {
+                address,
+                access_size,
+                operation: OperationKind::new()
+                    .with_is_read(true)
+                    .with_is_postinc(true)
+                    .with_has_dn_ea(tag_dn_ea),
+            }
+        }
+        other => other,
+    })?;
+    cpu.write_addr_reg(register, addr.wrapping_add(M68k::<T>::ea_step(register, size)));
+    Ok(value)
 }
 
 fn execute_cmpa<T>(
@@ -631,7 +697,9 @@ where
     };
     let dest = cpu.state.registers.a[dest_reg];
     let result = dest.wrapping_sub(source);
+    let extend = cpu.state.sr.extend;
     cpu.update_flags_sub(source, dest, result, OperandSize::Long);
+    cpu.state.sr.extend = extend;
     Ok(CMP_CYCLES)
 }
 
@@ -777,6 +845,8 @@ where
     let remainder = dividend % u32::from(divisor);
 
     if quotient > 0xffff {
+        cpu.state.sr.negative = true;
+        cpu.state.sr.zero = false;
         cpu.state.sr.overflow = true;
         cpu.state.sr.carry = false;
         Ok(DIVU_CYCLES)
@@ -816,6 +886,8 @@ where
     let remainder = dividend % i32::from(divisor);
 
     if quotient < i32::from(i16::MIN) || quotient > i32::from(i16::MAX) {
+        cpu.state.sr.negative = true;
+        cpu.state.sr.zero = false;
         cpu.state.sr.overflow = true;
         cpu.state.sr.carry = false;
         Ok(DIVS_CYCLES)

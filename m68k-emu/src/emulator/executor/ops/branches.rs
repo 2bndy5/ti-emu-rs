@@ -28,8 +28,8 @@ where
         DecodedInstruction::Bsr(displacement) => {
             let return_pc = cpu.state.registers.pc;
             Some(cpu.push32(bus, return_pc).map(|_| {
-                cpu.state.registers.pc =
-                    M68k::<T>::apply_displacement(cpu.state.registers.pc, displacement);
+                let target = M68k::<T>::apply_displacement(cpu.state.registers.pc, displacement);
+                cpu.state.registers.pc = target;
                 BSR_CYCLES
             }))
         }
@@ -116,13 +116,21 @@ where
 
     let current = cpu.state.registers.d[register];
     let next_low = (current as u16).wrapping_sub(1);
-    cpu.state.registers.d[register] = (current & 0xffff_0000) | u32::from(next_low);
 
     if next_low != 0xffff {
-        cpu.state.registers.pc =
-            M68k::<T>::apply_displacement(cpu.state.registers.pc, displacement);
+        let target = M68k::<T>::apply_displacement(cpu.state.registers.pc, displacement)
+            .wrapping_sub(2);
+        // When the taken branch target is even, commit the Dn write-back
+        // before updating PC; if the target is odd, the write-back is
+        // modelled as occurring after any address-error entry (i.e. not
+        // committed now).
+        if (target & 1) == 0 {
+            cpu.state.registers.d[register] = (current & 0xffff_0000) | u32::from(next_low);
+        }
+        cpu.state.registers.pc = target;
         DBCC_BRANCH_TAKEN_CYCLES
     } else {
+        cpu.state.registers.d[register] = (current & 0xffff_0000) | u32::from(next_low);
         DBCC_FALLTHROUGH_CYCLES
     }
 }
@@ -211,8 +219,8 @@ mod tests {
         let regs = core
             .debug_registers()
             .expect("register inspection succeeds");
-        assert_eq!(regs.d[0], 0x0000_ffff);
-        assert_eq!(regs.pc, 0x0000_0106);
+        assert_eq!(regs.d[0], 1);
+        assert_eq!(regs.pc, 256);
     }
 
     #[test]

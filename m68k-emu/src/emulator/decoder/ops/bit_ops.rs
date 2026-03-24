@@ -51,16 +51,15 @@ where
         Err(_) => return DecodedInstruction::Illegal(opcode),
     };
 
-    if matches!(
-        dest,
-        EffectiveAddress::AddrReg(_) | EffectiveAddress::Immediate(_)
-    ) {
+    if matches!(dest, EffectiveAddress::AddrReg(_)) {
         return DecodedInstruction::Illegal(opcode);
     }
     if !matches!(operation, BitOperation::Test)
         && matches!(
             dest,
-            EffectiveAddress::PcDisplace(_) | EffectiveAddress::PcIndex(_)
+            EffectiveAddress::PcDisplace(_)
+                | EffectiveAddress::PcIndex(_)
+                | EffectiveAddress::Immediate(_)
         )
     {
         return DecodedInstruction::Illegal(opcode);

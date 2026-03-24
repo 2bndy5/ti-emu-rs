@@ -21,6 +21,7 @@ pub(super) const RESET_CYCLES: u32 = 132;
 pub(super) const MOVE_USP_CYCLES: u32 = 4;
 pub(super) const TRAPV_CYCLES: u32 = 4;
 pub(super) const TRAP_ENTRY_CYCLES: u32 = 34;
+pub(super) const TRACE_ENTRY_CYCLES: u32 = 34;
 pub(super) const ILLEGAL_ENTRY_CYCLES: u32 = 34;
 pub(super) const ADDRESS_ERROR_ENTRY_CYCLES: u32 = 34;
 pub(super) const PRIVILEGE_VIOLATION_ENTRY_CYCLES: u32 = 34;

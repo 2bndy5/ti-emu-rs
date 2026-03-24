@@ -1,4 +1,7 @@
-use super::{DecodedInstruction, M68k, OperandSize, instructions::EffectiveAddress};
+use super::{
+    DecodedInstruction, M68k, OperandSize,
+    instructions::{BriefIndexedAddress, BriefIndexedBase, EffectiveAddress},
+};
 use crate::{M68kBus, M68kDebugProbe, M68kError};
 
 mod ops;
@@ -78,16 +81,10 @@ where
                     displacement,
                 })
             }
-            6 => Ok(EffectiveAddress::AddrIndex(
-                self.decode_brief_indexed_address(
-                    bus,
-                    if reg as usize == 7 {
-                        self.active_sp()
-                    } else {
-                        self.state.registers.a[reg as usize]
-                    },
-                )?,
-            )),
+            6 => Ok(EffectiveAddress::AddrIndex(self.decode_brief_indexed_address(
+                bus,
+                BriefIndexedBase::AddrReg(reg as usize),
+            )?)),
             7 => match reg {
                 0 => {
                     // Absolute short: 16-bit address sign-extended to 32 bits.
@@ -103,12 +100,13 @@ where
                     // extension word (i.e., the current PC before we fetch it).
                     let base_pc = self.state.registers.pc;
                     let displacement = self.fetch_extension_word(bus)? as i16;
-                    let effective = base_pc.wrapping_add(displacement as u32);
+                    let effective = Self::apply_displacement(base_pc, displacement);
                     Ok(EffectiveAddress::PcDisplace(effective))
                 }
-                3 => Ok(EffectiveAddress::PcIndex(
-                    self.decode_brief_indexed_address(bus, self.state.registers.pc)?,
-                )),
+                3 => Ok(EffectiveAddress::PcIndex(self.decode_brief_indexed_address(
+                    bus,
+                    BriefIndexedBase::Pc(self.state.registers.pc),
+                )?)),
                 4 => {
                     let value = match size {
                         OperandSize::Byte => (self.fetch_extension_word(bus)? & 0x00ff) as u32,
@@ -126,8 +124,8 @@ where
     fn decode_brief_indexed_address(
         &mut self,
         bus: &mut dyn M68kBus,
-        base: u32,
-    ) -> Result<u32, M68kError> {
+        base: BriefIndexedBase,
+    ) -> Result<BriefIndexedAddress, M68kError> {
         let extension = self.fetch_extension_word(bus)?;
         if (extension & 0x0100) != 0
             && matches!(
@@ -145,21 +143,12 @@ where
         let index_long = (extension & 0x0800) != 0;
         let displacement = (extension & 0x00ff) as u8 as i8 as i16;
 
-        let raw_index = if index_is_address {
-            if index_reg == 7 {
-                self.active_sp()
-            } else {
-                self.state.registers.a[index_reg]
-            }
-        } else {
-            self.state.registers.d[index_reg]
-        };
-        let index_value = if index_long {
-            raw_index
-        } else {
-            (raw_index as u16 as i16) as u32
-        };
-
-        Ok(Self::apply_displacement(base, displacement).wrapping_add(index_value))
+        Ok(BriefIndexedAddress {
+            base,
+            index_is_address,
+            index_reg,
+            index_long,
+            displacement,
+        })
     }
 }

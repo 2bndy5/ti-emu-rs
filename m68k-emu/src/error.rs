@@ -37,6 +37,12 @@ pub struct OperationKind {
     /// Effective address depends on a dynamic register-derived component.
     #[bits(1)]
     pub has_dn_ea: bool,
+    /// Preserve the pre-fault CCR when entering a write-fault exception.
+    #[bits(1)]
+    pub preserve_ccr_on_write_fault: bool,
+    /// Clear N as part of write-fault exception entry.
+    #[bits(1)]
+    pub clear_negative_on_write_fault: bool,
     /// Operation is part of a read-modify-write sequence.
     #[bits(1)]
     pub is_modify: bool,
@@ -47,20 +53,35 @@ pub struct OperationKind {
     #[bits(1)]
     pub is_read_x: bool,
     /// Reserved for future use.
-    #[bits(19)]
+    #[bits(17)]
     _reserved: u32,
 }
 
 impl OperationKind {
     /// Check if this operation requires frame PC override during address error.
     pub fn requires_frame_pc_override(&self) -> bool {
-        self.is_read() || self.is_modify()
+        self.is_read()
+            || self.is_modify()
+            || (self.is_write()
+                && (self.is_displace()
+                    || self.is_index()
+                    || self.is_abs_short()
+                    || self.is_abs_long()))
     }
 
     /// Determine frame PC override value based on operation and access width.
     pub fn frame_pc_override(&self, pc: u32, access_size: u8) -> Option<u32> {
         if !self.requires_frame_pc_override() {
             return None;
+        }
+
+        if self.is_write() {
+            if self.is_abs_short() || self.is_abs_long() {
+                return Some(pc);
+            }
+            if self.is_displace() || self.is_index() {
+                return Some(pc);
+            }
         }
 
         // Index/displace addressing with dynamic register: PC - 2
@@ -87,8 +108,17 @@ impl OperationKind {
             }
         }
 
-        // Post-increment, absolute addressing, or generic modify-read: current PC
-        if self.is_postinc() || self.is_abs_short() || self.is_abs_long() || self.is_modify() {
+        // Post-increment: long access faults report PC+2, word faults/current patterns use PC.
+        if self.is_postinc() {
+            return Some(if self.has_dn_ea() {
+                pc.wrapping_add(2)
+            } else {
+                pc
+            });
+        }
+
+        // Absolute addressing or generic modify-read: current PC
+        if self.is_abs_short() || self.is_abs_long() || self.is_modify() {
             return Some(pc);
         }
 

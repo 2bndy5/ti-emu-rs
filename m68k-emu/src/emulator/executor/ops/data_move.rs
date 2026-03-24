@@ -88,7 +88,10 @@ fn execute_exg_addr_regs<T>(cpu: &mut M68k<T>, first_reg: usize, second_reg: usi
 where
     T: M68kDebugProbe,
 {
-    cpu.state.registers.a.swap(first_reg, second_reg);
+    let first = cpu.read_addr_reg(first_reg);
+    let second = cpu.read_addr_reg(second_reg);
+    cpu.write_addr_reg(first_reg, second);
+    cpu.write_addr_reg(second_reg, first);
     EXG_CYCLES
 }
 
@@ -96,10 +99,10 @@ fn execute_exg_data_addr_regs<T>(cpu: &mut M68k<T>, data_reg: usize, addr_reg: u
 where
     T: M68kDebugProbe,
 {
-    core::mem::swap(
-        &mut cpu.state.registers.d[data_reg],
-        &mut cpu.state.registers.a[addr_reg],
-    );
+    let data = cpu.state.registers.d[data_reg];
+    let addr = cpu.read_addr_reg(addr_reg);
+    cpu.state.registers.d[data_reg] = addr;
+    cpu.write_addr_reg(addr_reg, data);
     EXG_CYCLES
 }
 
@@ -156,15 +159,136 @@ where
     T: M68kDebugProbe,
 {
     let value = cpu.read_ea(bus, source, size)?;
-    cpu.write_ea(bus, dest, size, value)?;
-    if !matches!(dest, EffectiveAddress::AddrReg(_)) {
+
+    let apply_flags = |cpu: &mut M68k<T>| {
+        if matches!(dest, EffectiveAddress::AddrReg(_)) {
+            return;
+        }
+
         let sign_bit = cpu.sign_bit(size);
         let masked = value & cpu.mask_for_size(size);
         cpu.state.sr.negative = (masked & sign_bit) != 0;
         cpu.state.sr.zero = masked == 0;
         cpu.state.sr.overflow = false;
         cpu.state.sr.carry = false;
+    };
+
+    let source_updates_flags_before_write = (matches!(source, EffectiveAddress::AddrIndirect(_))
+        && !matches!(dest, EffectiveAddress::AddrPostInc(_)))
+        || matches!(
+            source,
+            EffectiveAddress::AddrPostInc(_)
+                | EffectiveAddress::AddrPreDec(_)
+                | EffectiveAddress::AddrIndex(_)
+                | EffectiveAddress::AbsShort(_)
+                | EffectiveAddress::AbsLong(_)
+                | EffectiveAddress::PcIndex(_)
+        )
+        || (matches!(source, EffectiveAddress::DataReg(_) | EffectiveAddress::AddrReg(_))
+            && matches!(
+                dest,
+                EffectiveAddress::AddrPreDec(_)
+                    | EffectiveAddress::AddrDisplace { .. }
+                    | EffectiveAddress::AddrIndex(_)
+                    | EffectiveAddress::AbsShort(_)
+                    | EffectiveAddress::AbsLong(_)
+            ));
+
+    let old_overflow = cpu.state.sr.overflow;
+    let old_carry = cpu.state.sr.carry;
+    if source_updates_flags_before_write {
+        apply_flags(cpu);
     }
+
+    if let Err(error) = cpu.write_ea(bus, dest, size, value) {
+        if matches!(source, EffectiveAddress::DataReg(_) | EffectiveAddress::AddrReg(_)) {
+            cpu.state.sr.overflow = old_overflow;
+            cpu.state.sr.carry = old_carry;
+        }
+        if matches!(source, EffectiveAddress::DataReg(_) | EffectiveAddress::AddrReg(_))
+            && matches!(
+                dest,
+                EffectiveAddress::AddrIndirect(_)
+                    | EffectiveAddress::AddrPostInc(_)
+                    | EffectiveAddress::AddrDisplace { .. }
+                    | EffectiveAddress::AddrIndex(_)
+            )
+        {
+            return Err(match error {
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation,
+                } => M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: operation.with_preserve_ccr_on_write_fault(true),
+                },
+                other => other,
+            });
+        }
+        if matches!(source, EffectiveAddress::Immediate(_)) {
+            return Err(match error {
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation,
+                } => M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: operation.with_preserve_ccr_on_write_fault(true),
+                },
+                other => other,
+            });
+        }
+        if matches!(source, EffectiveAddress::AddrIndirect(_))
+            && matches!(dest, EffectiveAddress::AddrPostInc(_))
+        {
+            return Err(match error {
+                M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation,
+                } => M68kError::CpuAddressError {
+                    address,
+                    access_size,
+                    operation: operation.with_clear_negative_on_write_fault(true),
+                },
+                other => other,
+            });
+        }
+        // Low-word-sign rule for AddrIndex/PcDisplace sources: apply unless dest is indexed/displace/predec
+        if matches!(
+            source,
+            EffectiveAddress::AddrIndex(_) | EffectiveAddress::PcDisplace(_)
+        )
+            && matches!(size, super::super::OperandSize::Long)
+            && !matches!(
+                dest,
+                EffectiveAddress::AddrIndex(_)
+                    | EffectiveAddress::AddrDisplace { .. }
+                    | EffectiveAddress::AddrPreDec(_)
+            )
+        {
+            cpu.state.sr.negative = (value & 0x0000_8000) != 0;
+        }
+        // Low-word-sign rule for AddrDisplace sources: apply only for register-indirect destinations
+        if matches!(source, EffectiveAddress::AddrDisplace { .. })
+            && matches!(size, super::super::OperandSize::Long)
+            && matches!(
+                dest,
+                EffectiveAddress::AddrIndirect(_) | EffectiveAddress::AddrPostInc(_) | EffectiveAddress::AbsShort(_) | EffectiveAddress::AbsLong(_)
+            )
+        {
+            cpu.state.sr.negative = (value & 0x0000_8000) != 0;
+        }
+        return Err(error);
+    }
+
+    if !source_updates_flags_before_write {
+        apply_flags(cpu);
+    }
+
     Ok(MOVE_EA_CYCLES)
 }
 
@@ -177,7 +301,7 @@ where
     T: M68kDebugProbe,
 {
     let effective = cpu.effective_address_value(source)?;
-    cpu.state.registers.a[dest_reg] = effective;
+    cpu.write_addr_reg(dest_reg, effective);
     Ok(LEA_CYCLES)
 }
 
@@ -193,7 +317,7 @@ fn execute_movep<T>(
 where
     T: M68kDebugProbe,
 {
-    let base = cpu.state.registers.a[addr_reg].wrapping_add(displacement as u32);
+    let base = M68k::<T>::apply_displacement(cpu.state.registers.a[addr_reg], displacement);
 
     if memory_to_register {
         let value = match size {
@@ -305,15 +429,15 @@ where
     T: M68kDebugProbe,
 {
     match ea {
-        EffectiveAddress::AddrIndirect(n) => Ok(cpu.state.registers.a[n]),
+        EffectiveAddress::AddrIndirect(n) => Ok(cpu.read_addr_reg(n)),
         EffectiveAddress::AddrDisplace { reg, displacement } => {
-            Ok(cpu.state.registers.a[reg].wrapping_add(displacement as u32))
+            Ok(M68k::<T>::apply_displacement(cpu.read_addr_reg(reg), displacement))
         }
-        EffectiveAddress::AddrIndex(addr)
-        | EffectiveAddress::AbsShort(addr)
+        EffectiveAddress::AddrIndex(indexed) => Ok(cpu.resolve_brief_indexed_address(indexed)),
+        EffectiveAddress::AbsShort(addr)
         | EffectiveAddress::AbsLong(addr)
-        | EffectiveAddress::PcDisplace(addr)
-        | EffectiveAddress::PcIndex(addr) => Ok(addr),
+        | EffectiveAddress::PcDisplace(addr) => Ok(addr),
+        EffectiveAddress::PcIndex(indexed) => Ok(cpu.resolve_brief_indexed_address(indexed)),
         _ => Err(M68kError::Unsupported("invalid MOVEM effective address")),
     }
 }

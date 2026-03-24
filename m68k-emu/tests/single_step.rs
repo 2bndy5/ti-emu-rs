@@ -12,13 +12,27 @@ const STATE_MAGIC: u32 = 0x01234567;
 const TX_MAGIC: u32 = 0x456789AB;
 
 #[derive(Default)]
-struct NullProbe;
+struct PrintProbe;
 
-impl M68kDebugProbe for NullProbe {}
+impl M68kDebugProbe for PrintProbe {
+    fn on_event(&mut self, event: &m68k_emu::M68kDebugEvent) -> Result<(), M68kError> {
+        match event {
+            // m68k_emu::M68kDebugEvent::InstructionStart { pc, opcode } => {
+            //     println!("InstructionStart pc=0x{:08x} opcode=0x{:04x}", pc, opcode);
+            // }
+            // m68k_emu::M68kDebugEvent::ExceptionEntered { vector, pc } => {
+            //     println!("ExceptionEntered vector={} pc=0x{:08x}", vector, pc);
+            // }
+            _ => {}
+        }
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 struct SparseBus {
     bytes: BTreeMap<u32, u8>,
+    write_log: Vec<(u32, u8)>,
 }
 
 impl SparseBus {
@@ -27,7 +41,7 @@ impl SparseBus {
         for (address, value) in image {
             bytes.insert(*address, *value);
         }
-        Self { bytes }
+        Self { bytes, write_log: Vec::new() }
     }
 
     fn peek8(&self, address: u32) -> u8 {
@@ -42,6 +56,7 @@ impl M68kBus for SparseBus {
 
     fn write8(&mut self, address: u32, value: u8) -> Result<(), M68kError> {
         self.bytes.insert(address, value);
+        self.write_log.push((address, value));
         Ok(())
     }
 }
@@ -339,7 +354,10 @@ fn build_snapshot(state: &StepState) -> [u8; 92] {
 
 fn assert_case_matches(case: &StepCase) -> Result<(), String> {
     let mut bus = SparseBus::with_image(&case.initial.ram);
-    let mut core = M68k::<NullProbe>::new();
+    let mut core = M68k::<PrintProbe>::new();
+    core.set_debug_probe(Some(PrintProbe::default()));
+    // println!("Running case '{}' initial SR=0x{:04x} expected SR=0x{:04x} A4=0x{:08x} A5=0x{:08x}",
+    //     case.name, case.initial.sr, case.final_state.sr, case.initial.a4, case.initial.a5);
 
     let snapshot = build_snapshot(&case.initial);
     core.load_state(&snapshot)
@@ -379,9 +397,14 @@ fn assert_case_matches(case: &StepCase) -> Result<(), String> {
 
     let expected_sr = case.final_state.sr;
     if regs.sr != expected_sr {
+        // Include recent bus writes for diagnosis.
+        let mut writes = String::new();
+        for (addr, val) in &bus.write_log {
+            writes.push_str(&format!("W: {addr:08x}:{val:02x}  "));
+        }
         return Err(format!(
-            "{}: SR mismatch: expected 0x{expected_sr:04x}, got 0x{:04x}",
-            case.name, regs.sr
+            "{}: SR mismatch: expected 0x{expected_sr:04x}, got 0x{:04x}\nWrites: {}",
+            case.name, regs.sr, writes
         ));
     }
 
@@ -420,9 +443,30 @@ fn assert_case_matches(case: &StepCase) -> Result<(), String> {
     for (address, expected) in &case.final_state.ram {
         let actual = bus.peek8(*address);
         if actual != *expected {
+            // Build a small hexdump around the failing address for diagnosis.
+            let start = address.saturating_sub(8);
+            let end = address.saturating_add(8);
+            let mut dump = String::new();
+            for addr in start..=end {
+                let byte = bus.peek8(addr);
+                if addr == *address {
+                    dump.push_str(&format!("[{addr:08x}:{byte:02x}] "));
+                } else {
+                    dump.push_str(&format!(" {addr:08x}:{byte:02x}  "));
+                }
+            }
+            // Also include recent writes touching this region.
+            let mut writes = String::new();
+            let start_w = start;
+            let end_w = end;
+            for (addr, val) in &bus.write_log {
+                if *addr >= start_w && *addr <= end_w {
+                    writes.push_str(&format!("W: {addr:08x}:{val:02x}  "));
+                }
+            }
             return Err(format!(
-                "{}: RAM[0x{address:08x}] mismatch: expected 0x{expected:02x}, got 0x{actual:02x}",
-                case.name
+                "{}: RAM[0x{address:08x}] mismatch: expected 0x{expected:02x}, got 0x{actual:02x}\nMemory around: {}\nWrites: {}",
+                case.name, dump, writes
             ));
         }
     }
@@ -480,15 +524,16 @@ fn all_json_fixture_files() -> Result<Vec<PathBuf>, String> {
 }
 
 #[test]
-fn single_step_json_smoke_cases() -> Result<(), String> {
+fn smoke_cases() -> Result<(), String> {
     run_fixture_file("NOP.json.bin", 16)?;
+    run_fixture_file("NOT.b.json.bin", 16)?;
 
     Ok(())
 }
 
 #[test]
 #[ignore = "broader instruction compatibility sweep while parity work is in progress"]
-fn single_step_json_cross_check_selected_instruction_groups() -> Result<(), String> {
+fn cross_check_selected_instruction_groups() -> Result<(), String> {
     let files = [
         "ADD.b.json.bin",
         "MOVE.l.json.bin",
@@ -506,7 +551,7 @@ fn single_step_json_cross_check_selected_instruction_groups() -> Result<(), Stri
 
 #[test]
 #[ignore = "large cross-check suite for local or CI validation jobs"]
-fn single_step_json_cross_check_all_v1_files() -> Result<(), String> {
+fn cross_check_all_v1_files() -> Result<(), String> {
     let files = all_json_fixture_files()?;
 
     for file in files {
@@ -526,5 +571,234 @@ fn single_step_json_cross_check_all_v1_files() -> Result<(), String> {
         run_fixture_file(&file_name, usize::MAX)?;
     }
 
+    Ok(())
+}
+
+#[test]
+fn clr_byte() -> Result<(), String> {
+    run_fixture_file("CLR.b.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn clr_word() -> Result<(), String> {
+    run_fixture_file("CLR.w.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn clr_long() -> Result<(), String> {
+    run_fixture_file("CLR.l.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn or_byte() -> Result<(), String> {
+    run_fixture_file("OR.b.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn or_word() -> Result<(), String> {
+    run_fixture_file("OR.w.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn or_long() -> Result<(), String> {
+    run_fixture_file("OR.l.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn ori_to_ccr() -> Result<(), String> {
+    run_fixture_file("ORItoCCR.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn ori_to_sr() -> Result<(), String> {
+    run_fixture_file("ORItoSR.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+fn run_shift_rotate_family(base: &str) -> Result<(), String> {
+    run_fixture_file(&format!("{base}.b.json.bin"), usize::MAX)?;
+    run_fixture_file(&format!("{base}.w.json.bin"), usize::MAX)?;
+    run_fixture_file(&format!("{base}.l.json.bin"), usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn asl() -> Result<(), String> {
+    run_shift_rotate_family("ASL")
+}
+
+#[test]
+fn asr() -> Result<(), String> {
+    run_shift_rotate_family("ASR")
+}
+
+#[test]
+fn lsl() -> Result<(), String> {
+    run_shift_rotate_family("LSL")
+}
+
+#[test]
+fn lsr() -> Result<(), String> {
+    run_shift_rotate_family("LSR")
+}
+
+#[test]
+fn rol() -> Result<(), String> {
+    run_shift_rotate_family("ROL")
+}
+
+#[test]
+fn ror() -> Result<(), String> {
+    run_shift_rotate_family("ROR")
+}
+
+#[test]
+fn roxl() -> Result<(), String> {
+    run_shift_rotate_family("ROXL")
+}
+
+#[test]
+fn roxr() -> Result<(), String> {
+    run_shift_rotate_family("ROXR")
+}
+
+#[test]
+fn and_byte() -> Result<(), String> {
+    run_fixture_file("AND.b.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn and_word() -> Result<(), String> {
+    run_fixture_file("AND.w.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn and_long() -> Result<(), String> {
+    run_fixture_file("AND.l.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn andi_to_ccr() -> Result<(), String> {
+    run_fixture_file("ANDItoCCR.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn andi_to_sr() -> Result<(), String> {
+    run_fixture_file("ANDItoSR.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn eor_byte() -> Result<(), String> {
+    run_fixture_file("EOR.b.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn eor_word() -> Result<(), String> {
+    run_fixture_file("EOR.w.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn eor_long() -> Result<(), String> {
+    run_fixture_file("EOR.l.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn eori_to_ccr() -> Result<(), String> {
+    run_fixture_file("EORItoCCR.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn eori_to_sr() -> Result<(), String> {
+    run_fixture_file("EORItoSR.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn tas() -> Result<(), String> {
+    run_fixture_file("TAS.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "may be an unreliable fixture. See single-step-assets/README.md for details."]
+fn trapv() -> Result<(), String> {
+    run_fixture_file("TRAPV.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn abcd() -> Result<(), String> {
+    run_fixture_file("ABCD.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn illegal_line_a() -> Result<(), String> {
+    run_fixture_file("ILLEGAL_LINEA.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn illegal_line_f() -> Result<(), String> {
+    run_fixture_file("ILLEGAL_LINEF.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn jmp_fixture() -> Result<(), String> {
+    run_fixture_file("JMP.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn lea_fixture() -> Result<(), String> {
+    run_fixture_file("LEA.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn link_fixture() -> Result<(), String> {
+    run_fixture_file("LINK.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn move_byte_fixture() -> Result<(), String> {
+    run_fixture_file("MOVE.b.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn move_long_fixture() -> Result<(), String> {
+    run_fixture_file("MOVE.l.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+#[test]
+fn dbcc_fixture() -> Result<(), String> {
+    run_fixture_file("DBcc.json.bin", usize::MAX)?;
+    Ok(())
+}
+
+// Focused runner for debugging the RTE fixture.
+#[test]
+fn rte_fixture_only() -> Result<(), String> {
+    run_fixture_file("RTE.json.bin", usize::MAX)?;
     Ok(())
 }

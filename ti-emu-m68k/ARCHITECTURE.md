@@ -7,15 +7,9 @@ This document describes the current Rust source layout under `src/`.
 ```text
 src/
   lib.rs
-  cpu68k/
-    mod.rs
-    emulator/
-      mod.rs
-      tests.rs
   display.rs
   error.rs
   input.rs
-  probe.rs
   rom.rs
   models/
     backend.rs
@@ -44,31 +38,12 @@ src/
   - Defines `BackendError` variants used across CPU, model, ROM, and snapshot
     paths.
 
-- `cpu68k/`
-  - 68k core trait definitions and re-exports (`mod.rs`).
-    - `M68kCore` trait defining the pluggable core interface.
-    - `M68k` in-house core implementation re-export.
-    - `M68kBus` trait for memory access abstraction.
-    - `M68kDebugProbe`, `M68kDebugEvent`, and register snapshot types for
-      CPU-level debugging.
-  - In-house 68000 implementation in emulator submodule (`emulator/mod.rs`).
-    - Fetch/decode/execute cycle with adjustable cycle costs.
-    - Address-error exception handling (vector 3).
-    - Interrupt acceptance and exception routing.
-    - Snapshot save/restore support.
-  - Integration tests and cycle-cost validation (`emulator/tests.rs`).
-
 - `display.rs`
   - Byte-per-pixel display transport types and helpers.
 
 - `input.rs`
   - Input message transport and key bitflag handling.
   - Keyboard scan projection per calculator model.
-
-- `probe.rs`
-  - Debugger transport state and event schema.
-  - Optional probe interface (`EmulationProbe`) and versioned event envelopes
-    under the `debugger` feature.
 
 - `rom.rs`
   - ROM image loading and validation helpers.

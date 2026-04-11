@@ -1,4 +1,4 @@
-use m68k_emu::M68kError;
+use m68k_emu::{M68kBusError, M68kError};
 
 /// Backend-level error cases shared by all calculator models.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -43,4 +43,8 @@ pub enum BackendError {
     /// CPU core error propagated from lower level emulation layer.
     #[error(transparent)]
     M68kCore(#[from] M68kError),
+
+    /// CPU bus error propagated from memory bus layer.
+    #[error(transparent)]
+    M68kBus(#[from] M68kBusError),
 }

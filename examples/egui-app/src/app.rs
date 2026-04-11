@@ -1,16 +1,18 @@
 use ti_emu_m68k::{
-    CalculatorModel, EmulationBackend, M68kDebugProbe, M68kDebugRegisters, ModelBackend,
+    CalculatorModel, EmulationBackend, ModelBackend, m68k_emu::{M68kDebugger, OpCode, Registers as M68kRegisters}
 };
 
 pub struct DebugProbeLogger;
 
-impl M68kDebugProbe for DebugProbeLogger {
-    fn on_event(
-        &mut self,
-        event: &ti_emu_m68k::M68kDebugEvent,
-    ) -> Result<(), ti_emu_m68k::M68kError> {
-        log::debug!("Debug event: {event:?}");
-        Ok(())
+impl M68kDebugger for DebugProbeLogger {
+    fn on_execute_end(
+        &self,
+        pc_start: u32,
+        instruction: &OpCode,
+        cycles: u8,
+        _registers: &M68kRegisters,
+    ) {
+        log::debug!("Executed instruction at 0x{pc_start:08X}: {instruction:?} ({cycles} cycles)");
     }
 }
 
@@ -27,17 +29,15 @@ pub struct App {
     pub memory_length_input: String,
     pub memory_dump_base: u32,
     pub memory_dump: Vec<u8>,
-    pub register_snapshot: Option<M68kDebugRegisters>,
+    pub register_snapshot: Option<M68kRegisters>,
     pub last_error: Option<String>,
 }
 
 impl Default for App {
     fn default() -> Self {
-        let mut backend = ModelBackend::<DebugProbeLogger>::with_model(CalculatorModel::Ti89Ti);
+        let mut backend =
+            ModelBackend::new_with_debugger(DebugProbeLogger).with_model(CalculatorModel::Ti89Ti);
         let mut last_error = None;
-
-        let probe_logger: DebugProbeLogger = DebugProbeLogger;
-        backend.set_cpu_debug_probe(Some(probe_logger));
 
         if let Err(error) = backend.load_rom_from_path("examples/TI89Titanium_OS.89u") {
             let err_str = error.to_string();

@@ -5,10 +5,6 @@ pub mod snapshots;
 pub mod timer;
 pub use timer::EmulationTiming;
 mod backend;
-mod debugger;
-
-#[cfg(test)]
-pub mod test_fixtures;
 
 #[cfg(test)]
 mod tests;

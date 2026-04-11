@@ -260,6 +260,7 @@ fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use std::{io::Write, path::Path};
 
     use super::*;

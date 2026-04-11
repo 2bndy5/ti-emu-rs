@@ -77,6 +77,7 @@ impl InterruptRegisters {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn take_pending_autovector_interrupt(&mut self) -> Option<u8> {
         let pending = self.highest_pending_autovector_level();
         if pending == 0 {

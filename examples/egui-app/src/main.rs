@@ -27,7 +27,6 @@ fn main() -> eframe::Result<()> {
 }
 
 fn run_single_step(app: &mut App, budget: u64) {
-    app.backend.debugger_single_step(budget);
     match app.backend.step_cycles(budget) {
         Ok(frame) => {
             app.last_frame_cycles = frame.cycles_executed;
@@ -42,26 +41,26 @@ fn run_single_step(app: &mut App, budget: u64) {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::SidePanel::left("debugger_panel")
-            .default_width(485.0)
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::left("debugger_panel")
+            .default_size(485.0)
             .resizable(true)
-            .show(ctx, |ui| {
-                let paused = self.backend.debugger_is_paused();
-
+            .show_inside(ui, |ui| {
+                
                 ui.heading("Debugger");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Step 1k cycles").clicked() {
                         run_single_step(self, 1_000);
                     }
-
-                    if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
-                        if paused {
-                            self.backend.debugger_resume();
-                        } else {
-                            self.backend.debugger_pause();
-                        }
-                    }
+                    
+                    // let paused = self.backend.cpu.debugger_is_paused();
+                    // if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                    //     if paused {
+                    //         self.backend.debugger_resume();
+                    //     } else {
+                    //         self.backend.debugger_pause();
+                    //     }
+                    // }
                     ui.label(format!("Last cycles: {}", self.last_frame_cycles));
                 });
 
@@ -73,27 +72,27 @@ impl eframe::App for App {
                         [120.0, 20.0],
                         egui::TextEdit::singleline(&mut self.breakpoint_input),
                     );
-                    if ui.button("Add").clicked() {
-                        if let Some(address) = debugger::parse_u32_input(&self.breakpoint_input) {
-                            if !self.breakpoints.contains(&address) {
-                                self.breakpoints.push(address);
-                                self.backend.debugger_add_breakpoint(address);
-                            }
-                            self.breakpoint_input.clear();
-                        } else {
-                            self.last_error = Some("Invalid breakpoint address".to_string());
-                        }
-                    }
+                    // if ui.button("Add").clicked() {
+                    //     if let Some(address) = debugger::parse_u32_input(&self.breakpoint_input) {
+                    //         if !self.breakpoints.contains(&address) {
+                    //             self.breakpoints.push(address);
+                    //             self.backend.debugger_add_breakpoint(address);
+                    //         }
+                    //         self.breakpoint_input.clear();
+                    //     } else {
+                    //         self.last_error = Some("Invalid breakpoint address".to_string());
+                    //     }
+                    // }
                 });
 
-                ui.horizontal_wrapped(|ui| {
-                    for address in self.breakpoints.clone() {
-                        if ui.button(format!("Remove BP 0x{address:08X}")).clicked() {
-                            self.breakpoints.retain(|&entry| entry != address);
-                            self.backend.debugger_remove_breakpoint(address);
-                        }
-                    }
-                });
+                // ui.horizontal_wrapped(|ui| {
+                //     for address in self.breakpoints.clone() {
+                //         if ui.button(format!("Remove BP 0x{address:08X}")).clicked() {
+                //             self.breakpoints.retain(|&entry| entry != address);
+                //             self.backend.debugger_remove_breakpoint(address);
+                //         }
+                //     }
+                // });
 
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Watchpoint:");
@@ -101,27 +100,27 @@ impl eframe::App for App {
                         [120.0, 20.0],
                         egui::TextEdit::singleline(&mut self.watchpoint_input),
                     );
-                    if ui.button("Add").clicked() {
-                        if let Some(address) = debugger::parse_u32_input(&self.watchpoint_input) {
-                            if !self.watchpoints.contains(&address) {
-                                self.watchpoints.push(address);
-                                self.backend.debugger_add_watchpoint(address);
-                            }
-                            self.watchpoint_input.clear();
-                        } else {
-                            self.last_error = Some("Invalid watchpoint address".to_string());
-                        }
-                    }
+                    // if ui.button("Add").clicked() {
+                    //     if let Some(address) = debugger::parse_u32_input(&self.watchpoint_input) {
+                    //         if !self.watchpoints.contains(&address) {
+                    //             self.watchpoints.push(address);
+                    //             self.backend.debugger_add_watchpoint(address);
+                    //         }
+                    //         self.watchpoint_input.clear();
+                    //     } else {
+                    //         self.last_error = Some("Invalid watchpoint address".to_string());
+                    //     }
+                    // }
                 });
 
-                ui.horizontal_wrapped(|ui| {
-                    for address in self.watchpoints.clone() {
-                        if ui.button(format!("Remove WP 0x{address:08X}")).clicked() {
-                            self.watchpoints.retain(|&entry| entry != address);
-                            self.backend.debugger_remove_watchpoint(address);
-                        }
-                    }
-                });
+                // ui.horizontal_wrapped(|ui| {
+                //     for address in self.watchpoints.clone() {
+                //         if ui.button(format!("Remove WP 0x{address:08X}")).clicked() {
+                //             self.watchpoints.retain(|&entry| entry != address);
+                //             self.backend.debugger_remove_watchpoint(address);
+                //         }
+                //     }
+                // });
 
                 ui.separator();
 
@@ -169,14 +168,14 @@ impl eframe::App for App {
                     });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Scale:");
                 ui.add(egui::Slider::new(&mut self.scale, 1.0..=3.0));
             });
             ui.separator();
 
-            if !self.backend.debugger_is_paused() {
+            // if !self.backend.debugger_is_paused() {
                 match self.backend.step_cycles(1_000) {
                     Ok(frame) => {
                         self.last_frame_cycles = frame.cycles_executed;
@@ -185,10 +184,10 @@ impl eframe::App for App {
                         let err_str = error.to_string();
                         self.last_error = Some(format!("Step failed: {err_str}"));
                         log::error!("Step failed: {err_str}");
-                        self.backend.debugger_pause();
+                        // self.backend.debugger_pause();
                     }
                 }
-            }
+            // }
 
             if let Some(error) = &self.last_error {
                 ui.colored_label(egui::Color32::from_rgb(220, 80, 70), error);
@@ -216,7 +215,7 @@ impl eframe::App for App {
                     t
                 }
                 None => {
-                    self.texture = Some(ctx.load_texture("vram", image, TextureOptions::default()));
+                    self.texture = Some(ui.load_texture("vram", image, TextureOptions::default()));
                     if let Some(texture) = self.texture.as_mut() {
                         texture
                     } else {
@@ -232,6 +231,6 @@ impl eframe::App for App {
             ui.add(egui::Image::new((tex.id(), size)));
         });
 
-        ctx.request_repaint();
+        ui.request_repaint();
     }
 }

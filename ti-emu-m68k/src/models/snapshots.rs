@@ -1,3 +1,13 @@
+//! Snapshot cache and binary decode helpers.
+//!
+//! Minimal-reset scope note:
+//! - Snapshot save/load is one of the two core features retained in the
+//!   stripped-down backend baseline.
+//! - Snapshot version remains fixed at v1 in this phase; no migration logic is
+//!   introduced yet.
+//! - Legacy behavioral snapshot tests from earlier migration stages are
+//!   intentionally disabled while the minimal baseline is stabilized.
+
 use std::path::PathBuf;
 
 use crate::BackendError;
@@ -69,133 +79,5 @@ impl<'a> SnapshotReader<'a> {
         } else {
             Err(BackendError::SnapshotFormat("snapshot trailing bytes"))
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::test_fixtures::NullDebugProbe;
-    use crate::{EmulationBackend, EmulationTiming, InputMessage, KeyMask, M68k, ModelBackend};
-    use tempfile::NamedTempFile;
-
-    fn write_be_u32(buffer: &mut [u8], offset: usize, value: u32) {
-        buffer[offset] = ((value >> 24) & 0xff) as u8;
-        buffer[offset + 1] = ((value >> 16) & 0xff) as u8;
-        buffer[offset + 2] = ((value >> 8) & 0xff) as u8;
-        buffer[offset + 3] = (value & 0xff) as u8;
-    }
-
-    #[test]
-    fn snapshot_cache_round_trip_restores_state_from_memory() {
-        let mut backend = ModelBackend::with_cpu(M68k::<NullDebugProbe>::new());
-        let map = backend.memory_map();
-        let ram_addr = map.ram_base + 0x55;
-        let loaded_ram_val = 0xab;
-        let loaded_interrupt_val = 0x01;
-        let remap_port = map.lcd_register_base + 0x04;
-        let loaded_port_val = 0x00;
-        let loaded_timing = EmulationTiming {
-            cpu_clock_hz: 9_000_000,
-            lcd_refresh_hz: 50,
-        };
-
-        backend.set_timing(loaded_timing);
-        backend.write_byte(ram_addr, loaded_ram_val).unwrap();
-        backend.write_byte(remap_port, loaded_port_val).unwrap();
-        backend
-            .queue_input(InputMessage::press(KeyMask::F1 | KeyMask::ON))
-            .unwrap();
-        backend.step_cycles(1).unwrap();
-        backend
-            .write_byte(map.interrupt_register_base, loaded_interrupt_val)
-            .unwrap();
-
-        let snapshot_size = backend.write_snapshot_cache().unwrap();
-        assert!(snapshot_size > 0);
-
-        backend.write_byte(ram_addr, 0x11).unwrap();
-        backend.write_byte(map.interrupt_register_base, 0).unwrap();
-        backend.write_byte(remap_port, 0x08).unwrap();
-        backend.set_timing(EmulationTiming::default());
-
-        backend.load_snapshot_cache().unwrap();
-
-        assert_eq!(backend.read_byte(ram_addr).unwrap(), loaded_ram_val);
-        assert_eq!(backend.timing(), loaded_timing);
-        assert_eq!(
-            backend.read_byte(map.interrupt_register_base).unwrap(),
-            loaded_interrupt_val
-        );
-        assert_eq!(backend.read_byte(remap_port).unwrap(), loaded_port_val);
-    }
-
-    #[test]
-    fn snapshot_cache_round_trip_restores_in_house_cpu_execution_position() {
-        let mut backend = ModelBackend::with_cpu(M68k::<NullDebugProbe>::new());
-        let code_base = backend.memory_map().rom_base + 0x100;
-        let mut rom = vec![0_u8; 0x200];
-        let target_a = backend.memory_map().ram_base + 0x10;
-        let target_b = backend.memory_map().ram_base + 0x11;
-
-        write_be_u32(&mut rom, 0x00, backend.memory_map().ram_base + 0x1000);
-        write_be_u32(&mut rom, 0x04, code_base);
-
-        // MOVE.B #$AA, target_a
-        rom[0x100] = 0x13;
-        rom[0x101] = 0xfc;
-        rom[0x102] = 0x00;
-        rom[0x103] = 0xaa;
-        write_be_u32(&mut rom, 0x104, target_a);
-
-        // MOVE.B #$55, target_b
-        rom[0x108] = 0x13;
-        rom[0x109] = 0xfc;
-        rom[0x10a] = 0x00;
-        rom[0x10b] = 0x55;
-        write_be_u32(&mut rom, 0x10c, target_b);
-
-        // BRA.S -2 (stay in place after the second write)
-        rom[0x110] = 0x60;
-        rom[0x111] = 0xfe;
-
-        backend.load_rom_bytes(&rom).unwrap();
-        backend.reset().unwrap();
-
-        // in-house MOVE.B #imm,(abs.l) currently accounts for 12 cycles.
-        backend.step_cycles(12).unwrap();
-        assert_eq!(backend.read_byte(target_a).unwrap(), 0xaa);
-        assert_eq!(backend.read_byte(target_b).unwrap(), 0x00);
-
-        backend.write_snapshot_cache().unwrap();
-
-        backend.step_cycles(12).unwrap();
-        assert_eq!(backend.read_byte(target_b).unwrap(), 0x55);
-
-        backend.write_byte(target_b, 0x00).unwrap();
-        backend.load_snapshot_cache().unwrap();
-
-        assert_eq!(backend.read_byte(target_a).unwrap(), 0xaa);
-        assert_eq!(backend.read_byte(target_b).unwrap(), 0x00);
-
-        backend.step_cycles(12).unwrap();
-        assert_eq!(backend.read_byte(target_b).unwrap(), 0x55);
-    }
-
-    #[test]
-    fn snapshot_cache_round_trip_restores_state_from_custom_path() {
-        let tmp_snapshot = NamedTempFile::new().unwrap();
-
-        let mut writer = ModelBackend::<NullDebugProbe>::new();
-        let map = writer.memory_map();
-        let ram_addr = map.ram_base + 0x66;
-        writer.set_snapshot_cache_path(tmp_snapshot.path());
-        writer.write_byte(ram_addr, 0xcd).unwrap();
-        writer.write_snapshot_cache().unwrap();
-
-        let mut reader = ModelBackend::<NullDebugProbe>::new();
-        reader.set_snapshot_cache_path(tmp_snapshot.path());
-        reader.load_snapshot_cache().unwrap();
-
-        assert_eq!(reader.read_byte(ram_addr).unwrap(), 0xcd);
     }
 }

@@ -6,9 +6,9 @@ description = "A GUI example showing ti-emu-68k display buffer"
 publish = false
 
 [dependencies]
-eframe = "0.33"
-egui = "0.33"
-ti-emu-m68k = { path = "../../ti-emu-m68k", features = ["logging", "debugger"] }
+eframe = "0.34.1"
+egui = "0.34.1"
+ti-emu-m68k = { path = "../../ti-emu-m68k", features = ["logging"] }
 log = { workspace = true }
 
 [package.metadata]

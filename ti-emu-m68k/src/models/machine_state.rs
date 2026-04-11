@@ -1,9 +1,20 @@
+//! Internal machine state and bus mapping for TI models.
+//!
+//! Minimal-reset scope note:
+//! - This module is intentionally retained because ROM loading, reset vectors,
+//!   hardware update cadence, and snapshot round-trips all depend on this state.
+//! - Even though this file still contains broader hardware behavior (timer,
+//!   keyboard IRQ wiring, flash/RTC paths), those parts are currently kept to
+//!   preserve snapshot format v1 and avoid destabilizing model memory maps.
+//! - Future reduction work should happen behind explicit snapshot-version
+//!   planning, rather than ad-hoc field removal.
+
 use std::{
     collections::VecDeque,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use m68k_emu::M68kError;
+use m68k_emu::{M68kBus, M68kBusError};
 
 use super::{
     CalculatorModel,
@@ -12,7 +23,7 @@ use super::{
     timer::ProgrammableTimer,
 };
 use crate::{
-    BackendError, DisplayBuffer, InputMessage, KeyMask, M68kBus, MemoryRegion, RomImage,
+    BackendError, DisplayBuffer, InputMessage, KeyMask, MemoryRegion, RomImage,
     registers::{InterruptRegisters, KeyboardRegisters, LcdRegisters},
 };
 
@@ -24,7 +35,6 @@ const TI89_IO2_BASE: u32 = 0x0070_0000;
 const TI89_FAMILY_IO1_MASK: usize = 0x1f;
 const TI89_IO2_SIZE: u32 = 0x20;
 const TI89TI_IO2_SIZE: u32 = 0x100;
-const TIEMU_UNUSED_READ_VALUE: u8 = 0x14;
 const IO1_PORT_BLOCK_SIZE: usize = 0x20;
 const TIEMU_HW2_LCD_START_ADDRESS: u32 = 0x0000_4c00;
 const TIMER_CONTROL_MASTER_DISABLE: u8 = 0x80;
@@ -47,7 +57,7 @@ pub(super) const LCD_PIXEL_OFF: u8 = 0x00;
 pub(super) const LCD_PIXEL_ON: u8 = 0xff;
 
 /// Shared internal machine state used by calculator backends and bus adapters.
-pub(super) struct MachineState {
+pub struct MachineState {
     pub(super) model: CalculatorModel,
     pub(super) memory_map: TiMemoryMap,
     pub(super) display: DisplayBuffer,
@@ -78,16 +88,12 @@ pub(super) struct MachineState {
 impl MachineState {
     /// Creates a zeroed machine state for the provided TI-family model.
     #[must_use]
-    pub fn new(
-        model: CalculatorModel,
-        display_width: usize,
-        display_height: usize,
-        row_stride_bytes: u16,
-    ) -> Self {
+    pub fn new(model: CalculatorModel) -> Self {
         let memory_map = TiMemoryMap::for_model(model);
+        let model_spec = model.spec();
 
         let mut lcd = LcdRegisters::new(memory_map);
-        lcd.row_stride_bytes = row_stride_bytes;
+        lcd.row_stride_bytes = (model_spec.display_width.saturating_add(7) / 8) as u16;
         if !matches!(model, CalculatorModel::Ti92) {
             lcd.framebuffer_address = memory_map.ram_base + TIEMU_HW2_LCD_START_ADDRESS;
         }
@@ -95,7 +101,7 @@ impl MachineState {
         Self {
             model,
             memory_map,
-            display: DisplayBuffer::new(display_width, display_height),
+            display: DisplayBuffer::new(model_spec.display_width, model_spec.display_height),
             rom: vec![0; memory_map.rom_size as usize],
             ram: vec![0; memory_map.ram_size as usize],
             ti89_boot_window_remapped_to_rom: false,
@@ -561,17 +567,15 @@ impl MachineState {
         true
     }
 
-    pub(super) fn should_wake_halted_cpu(&self, cpu_interrupt_mask: Option<u8>) -> bool {
+    pub(super) fn should_wake_halted_cpu(&self, cpu_interrupt_mask: u8) -> bool {
         // ON/AI6 should always wake a halted CPU regardless of SR mask.
         if self.interrupt_state.keyboard_ai6_pending {
             return true;
         }
 
-        let effective_mask = cpu_interrupt_mask.unwrap_or(0);
-
         // Non-ON keyboard IRQ is AI2 and follows normal interrupt mask semantics.
         if self.interrupt_state.keyboard_ai2_pending || self.interrupt_state.keyboard_ai6_pending {
-            return 2 > effective_mask;
+            return 2 > cpu_interrupt_mask;
         }
 
         let pending = self.interrupts.highest_pending_autovector_level();
@@ -582,11 +586,11 @@ impl MachineState {
         // AI1..AI5 wake only when not masked; retain legacy wake behavior for
         // cores that do not expose SR mask by treating mask as 0.
         if pending <= 5 {
-            return pending > effective_mask;
+            return pending > cpu_interrupt_mask;
         }
 
         // Level 6 from register-backed sources follows normal IRQ mask behavior.
-        pending > effective_mask
+        pending > cpu_interrupt_mask
     }
 
     pub(super) fn clear_cpu_halted(&mut self) {
@@ -680,7 +684,7 @@ impl MachineState {
         &mut self,
         address: u32,
         value: u8,
-    ) -> Option<Result<(), M68kError>> {
+    ) -> Option<Result<(), M68kBusError>> {
         if address >= TI89_BOOT_WINDOW_END {
             return None;
         }
@@ -693,7 +697,7 @@ impl MachineState {
             }
 
             if !self.flash_supported() {
-                return Some(Err(M68kError::ReadOnlyRegion(address)));
+                return Some(Err(M68kBusError::ReadOnlyRegion(address)));
             }
 
             let index = (address as usize) % self.rom.len();
@@ -937,7 +941,7 @@ impl MachineState {
     }
 
     /// Reads one memory byte through mapped TI-89 regions.
-    pub fn read_byte(&self, address: u32) -> Result<u8, M68kError> {
+    pub fn read_byte(&self, address: u32) -> Result<u8, M68kBusError> {
         let address = address & 0x00ff_ffff;
 
         if let Some(value) = self.read_model_interrupt_control_port(address) {
@@ -954,13 +958,13 @@ impl MachineState {
             MemoryRegion::Rom => {
                 let index = self
                     .resolve_rom_index(address)
-                    .ok_or(M68kError::AddressOutOfRange(address))?;
+                    .ok_or(M68kBusError::AddressOutOfRange(address))?;
                 Ok(self.read_flash_rom_index(index))
             }
             MemoryRegion::Ram => {
                 let index = self
                     .resolve_ram_index(address)
-                    .ok_or(M68kError::AddressOutOfRange(address))?;
+                    .ok_or(M68kBusError::AddressOutOfRange(address))?;
                 Ok(self.ram[index])
             }
             MemoryRegion::LcdRegisters => {
@@ -970,33 +974,33 @@ impl MachineState {
                     .or_else(|| self.read_model_lcd_alias(offset))
                     .or_else(|| self.read_io1_port(address))
                     .or_else(|| self.read_ti89_family_io_fallback(address))
-                    .ok_or(M68kError::AddressOutOfRange(address))
+                    .ok_or(M68kBusError::AddressOutOfRange(address))
             }
             MemoryRegion::KeyboardRegisters => {
                 let offset = address - self.memory_map.keyboard_register_base;
                 self.keyboard
                     .read(offset)
                     .or_else(|| self.read_ti89_family_io_fallback(address))
-                    .ok_or(M68kError::AddressOutOfRange(address))
+                    .ok_or(M68kBusError::AddressOutOfRange(address))
             }
             MemoryRegion::InterruptRegisters => {
                 let offset = address - self.memory_map.interrupt_register_base;
                 self.interrupts
                     .read(offset)
                     .or_else(|| self.read_ti89_family_io_fallback(address))
-                    .ok_or(M68kError::AddressOutOfRange(address))
+                    .ok_or(M68kBusError::AddressOutOfRange(address))
             }
             MemoryRegion::Io3Registers => self
                 .read_ti89ti_io3_register(address)
-                .ok_or(M68kError::AddressOutOfRange(address)),
+                .ok_or(M68kBusError::AddressOutOfRange(address)),
             MemoryRegion::Unmapped => self
                 .read_ti89_family_io_fallback(address)
-                .ok_or(M68kError::AddressOutOfRange(address)),
+                .ok_or(M68kBusError::AddressOutOfRange(address)),
         }
     }
 
     /// Writes one memory byte through mapped TI-89 regions.
-    pub fn write_byte(&mut self, address: u32, value: u8) -> Result<(), M68kError> {
+    pub fn write_byte(&mut self, address: u32, value: u8) -> Result<(), M68kBusError> {
         let address = address & 0x00ff_ffff;
 
         if self.should_signal_vector_write_protection(address) {
@@ -1019,12 +1023,12 @@ impl MachineState {
         match self.memory_map.region_for(address) {
             MemoryRegion::Rom => {
                 if !self.flash_supported() && !matches!(self.model, CalculatorModel::Ti92) {
-                    return Err(M68kError::ReadOnlyRegion(address));
+                    return Err(M68kBusError::ReadOnlyRegion(address));
                 }
 
                 let index = self
                     .resolve_rom_index(address)
-                    .ok_or(M68kError::AddressOutOfRange(address))?;
+                    .ok_or(M68kBusError::AddressOutOfRange(address))?;
                 if matches!(self.model, CalculatorModel::Ti92) {
                     self.rom[index] = value;
                 } else {
@@ -1035,7 +1039,7 @@ impl MachineState {
             MemoryRegion::Ram => {
                 let index = self
                     .resolve_ram_index(address)
-                    .ok_or(M68kError::AddressOutOfRange(address))?;
+                    .ok_or(M68kBusError::AddressOutOfRange(address))?;
                 self.write_ram_index(index, value);
 
                 Ok(())
@@ -1048,7 +1052,7 @@ impl MachineState {
                     && !self.write_io1_port(address, value)
                     && !self.write_ti89_family_io_fallback(address, value)
                 {
-                    return Err(M68kError::AddressOutOfRange(address));
+                    return Err(M68kBusError::AddressOutOfRange(address));
                 }
 
                 if self.lcd != previous_lcd {
@@ -1062,7 +1066,7 @@ impl MachineState {
                     && !self.acknowledge_keyboard_interrupt(offset)
                     && !self.write_ti89_family_io_fallback(address, value)
                 {
-                    return Err(M68kError::AddressOutOfRange(address));
+                    return Err(M68kBusError::AddressOutOfRange(address));
                 }
 
                 Ok(())
@@ -1072,7 +1076,7 @@ impl MachineState {
                 if !self.interrupts.write(offset, value)
                     && !self.write_ti89_family_io_fallback(address, value)
                 {
-                    return Err(M68kError::AddressOutOfRange(address));
+                    return Err(M68kBusError::AddressOutOfRange(address));
                 }
 
                 Ok(())
@@ -1081,14 +1085,14 @@ impl MachineState {
                 if self.write_ti89ti_io3_register(address, value) {
                     Ok(())
                 } else {
-                    Err(M68kError::AddressOutOfRange(address))
+                    Err(M68kBusError::AddressOutOfRange(address))
                 }
             }
             MemoryRegion::Unmapped => {
                 if self.write_ti89_family_io_fallback(address, value) {
                     Ok(())
                 } else {
-                    Err(M68kError::AddressOutOfRange(address))
+                    Err(M68kBusError::AddressOutOfRange(address))
                 }
             }
         }
@@ -1138,63 +1142,49 @@ impl MachineState {
 }
 
 impl M68kBus for MachineState {
-    fn read8(&mut self, address: u32) -> Result<u8, M68kError> {
-        match self.read_byte(address) {
-            Ok(value) => Ok(value),
-            Err(M68kError::AddressOutOfRange(_)) => Ok(TIEMU_UNUSED_READ_VALUE),
-            Err(error) => Err(error),
-        }
+    fn read_8(&self, addr: u32) -> Result<u8, M68kBusError> {
+        self.read_byte(addr)
     }
 
-    fn write8(&mut self, address: u32, value: u8) -> Result<(), M68kError> {
-        match self.write_byte(address, value) {
-            Ok(()) => Ok(()),
-            Err(M68kError::AddressOutOfRange(_)) => Ok(()),
-            Err(error) => Err(error),
+    fn read_16(&self, addr: u32) -> Result<u16, M68kBusError> {
+        let mut result = 0u16;
+        for i in 0..2 {
+            let byte = self.read_8(addr.wrapping_add(i))?;
+            result = (result << 8) | (byte as u16);
         }
+        Ok(result)
     }
 
-    fn take_autovector_interrupt(&mut self) -> Option<u8> {
-        let register_level = self.interrupts.highest_pending_autovector_level();
-        let keyboard_level = if self.interrupt_state.keyboard_ai6_pending {
-            6
-        } else if self.interrupt_state.keyboard_ai2_pending {
-            2
-        } else {
-            0
-        };
-        let highest_level = register_level.max(keyboard_level);
-
-        match highest_level {
-            0 => None,
-            6 if self.interrupt_state.keyboard_ai6_pending => {
-                self.interrupt_state.keyboard_ai6_pending = false;
-                Some(6)
-            }
-            2 if self.interrupt_state.keyboard_ai2_pending && highest_level >= register_level => {
-                self.interrupt_state.keyboard_ai2_pending = false;
-                Some(2)
-            }
-            level if level == register_level => self.interrupts.take_pending_autovector_interrupt(),
-            _ => None,
+    fn read_32(&self, addr: u32) -> Result<u32, M68kBusError> {
+        let mut result = 0u32;
+        for i in 0..4 {
+            let byte = self.read_8(addr.wrapping_add(i))?;
+            result = (result << 8) | (byte as u32);
         }
+        Ok(result)
     }
 
-    fn requeue_autovector_interrupt(&mut self, level: u8) {
-        if self.keyboard_interrupts_supported() {
-            match level & 0x07 {
-                2 => {
-                    self.interrupt_state.keyboard_ai2_pending = true;
-                    return;
-                }
-                6 => {
-                    self.interrupt_state.keyboard_ai6_pending = true;
-                    return;
-                }
-                _ => {}
-            }
-        }
+    fn write_8(&mut self, addr: u32, value: u8) -> Result<(), M68kBusError> {
+        self.write_byte(addr, value)
+    }
 
-        self.queue_autovector_interrupt(level);
+    fn write_16(&mut self, addr: u32, value: u16) -> Result<(), M68kBusError> {
+        let [b0, b1] = value.to_be_bytes();
+        for (i, &b) in [b0, b1].iter().enumerate() {
+            let address = addr.wrapping_add(i as u32);
+            self.write_byte(address, b)
+                .map_err(|_e| M68kBusError::WriteError(address))?;
+        }
+        Ok(())
+    }
+
+    fn write_32(&mut self, addr: u32, value: u32) -> Result<(), M68kBusError> {
+        let [b0, b1, b2, b3] = value.to_be_bytes();
+        for (i, &b) in [b0, b1, b2, b3].iter().enumerate() {
+            let address = addr.wrapping_add(i as u32);
+            self.write_byte(address, b)
+                .map_err(|_e| M68kBusError::WriteError(address))?;
+        }
+        Ok(())
     }
 }

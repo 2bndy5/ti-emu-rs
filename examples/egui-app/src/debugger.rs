@@ -1,6 +1,5 @@
 use crate::app::App;
-use ti_emu_m68k::M68kDebugRegisters;
-
+use ti_emu_m68k::m68k_emu::Registers as M68kRegisters;
 pub fn parse_u32_input(value: &str) -> Option<u32> {
     let trimmed = value.trim();
     if let Some(hex) = trimmed
@@ -18,14 +17,7 @@ pub fn parse_memory_length(value: &str) -> Option<u32> {
 }
 
 pub fn refresh_register_snapshot(app: &mut App) {
-    match app.backend.debugger_inspect_registers() {
-        Ok(registers) => {
-            app.register_snapshot = Some(registers);
-        }
-        Err(error) => {
-            app.last_error = Some(format!("Register inspect failed: {error}"));
-        }
-    }
+    app.register_snapshot = Some(app.backend.cpu.registers.clone());
 }
 
 pub fn refresh_memory_dump(app: &mut App) {
@@ -45,24 +37,26 @@ pub fn refresh_memory_dump(app: &mut App) {
         }
     };
 
-    match app.backend.debugger_inspect_memory(address, length) {
-        Ok(bytes) => {
-            app.memory_dump_base = address;
-            app.memory_dump = bytes;
-        }
-        Err(error) => {
-            app.last_error = Some(format!("Memory inspect failed: {error}"));
+    let mut buf = vec![];
+    for offset in address..address.wrapping_add(length) {
+        match app.backend.cpu.bus.read_byte(address.wrapping_add(offset)) {
+            Ok(byte) => buf.push(byte),
+            Err(error) => {
+                app.last_error = Some(format!("Memory read failed at 0x{:08X}: {error}", address.wrapping_add(offset)));
+                return;
+            }
         }
     }
 }
 
-pub fn render_registers(ui: &mut egui::Ui, regs: &M68kDebugRegisters) {
-    ui.label(format!("PC: 0x{:08X}", regs.pc));
-    ui.label(format!("SR: 0x{:04X}", regs.sr));
+pub fn render_registers(ui: &mut egui::Ui, regs: &M68kRegisters) {
+    ui.label(format!("PC: 0x{:08X}", regs.pc()));
+    ui.label(format!("SR: 0x{:04X}", regs.status().into_bits()));
 
     ui.separator();
     ui.label("Data registers");
-    for (index, value) in regs.d.iter().enumerate() {
+    for index in 0..8 {
+        let value = regs.data(index).unwrap_or(u32::MAX);
         let line = format!("D{index}: 0x{value:08X}");
         // log::debug!("Register {line}");
         ui.label(line);
@@ -70,7 +64,8 @@ pub fn render_registers(ui: &mut egui::Ui, regs: &M68kDebugRegisters) {
 
     ui.separator();
     ui.label("Address registers");
-    for (index, value) in regs.a.iter().enumerate() {
+    for index in 0..7 {
+        let value = regs.addr(index).unwrap_or(u32::MAX);
         let line = format!("A{index}: 0x{value:08X}");
         // log::debug!("Register {line}");
         ui.label(line);

@@ -1,6 +1,6 @@
 [workspace]
-members = ["examples/*", "m68k-emu", "ti-emu-m68k"]
-default-members = ["ti-emu-m68k", "m68k-emu"]
+members = ["examples/*", "ti-emu-m68k"]
+default-members = ["ti-emu-m68k"]
 resolver = "2"
 
 [workspace.dependencies]

@@ -7,17 +7,15 @@ license = "GPL-3.0-or-later"
 description = "Frontend-agnostic TI graphing calculator emulator backend"
 
 [dependencies]
-bitflags = "2.6"
+bitflags = "2.11"
 log = { workspace = true, optional = true }
-m68k-emu = { path = "../m68k-emu", version = "0.1.0" }
+m68k-emu = { path = "../../m68k-emu", version = "0.1.0" }
 thiserror = { workspace = true }
 
 [features]
 default = []
 # optional logging support, for ease of developing frontends
 logging = ["dep:log"]
-# optional debugger probe, for the embedded-hardware nerds
-debugger = []
 
 [dev-dependencies]
 tempfile = "3"

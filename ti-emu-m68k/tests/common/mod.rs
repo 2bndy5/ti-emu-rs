@@ -30,8 +30,18 @@ pub fn pedrom(model: CalculatorModel) -> Calculator {
     Calculator::with_model(rom, model).unwrap()
 }
 
+/// A ROM for the original TI-92 that starts with this code.
+pub fn ti92_rom(code: &[u16]) -> Vec<u8> {
+    let mut rom = vec![0xFF; 1 << 20];
+    rom[..8].copy_from_slice(&[0, 0, 0x4C, 0, 0, 0x40, 0x01, 0]);
+    for (bytes, word) in rom[0x100..].chunks_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    rom
+}
+
 pub fn seconds(calc: &mut Calculator, seconds: f64) {
-    calc.run((seconds * 12e6) as u64);
+    calc.run((seconds * calc.model().clocks_per_second() as f64) as u64);
 }
 
 /// Taps the keys at once, and gives the calculator the time to see them.

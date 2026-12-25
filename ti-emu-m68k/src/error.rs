@@ -13,7 +13,7 @@ pub enum Error {
     NotARom,
 
     /// The file is for a calculator that cannot be emulated, such as the TI-83
-    /// Plus or the original TI-92.
+    /// Plus or the TI-92 II.
     #[error("this is for a calculator that cannot be emulated")]
     UnsupportedCalculator,
 

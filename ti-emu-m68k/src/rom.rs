@@ -71,7 +71,7 @@ impl RomImage {
                 fits,
             });
         }
-        if bytes.len() > LARGEST_FLASH && find_start(bytes).is_some() {
+        if bytes.len() > LARGEST_FLASH && find_start(bytes, CalculatorModel::Ti89).is_some() {
             return Err(Error::RomTooLarge {
                 size: bytes.len(),
                 capacity: LARGEST_FLASH,
@@ -79,18 +79,13 @@ impl RomImage {
         }
         let is_dump = matches!(bytes.len(), 0x20_0000 | 0x40_0000);
         let start = if is_dump {
-            find_start(bytes)
+            find_start(bytes, CalculatorModel::Ti89)
         } else {
             start_of(&bytes[..bytes.len().min(RAW_MARKER_END)])
         };
-        let fits =
-            start
-                .and_then(|start| model_at(start.pc))
-                .ok_or(if is_original_ti92(bytes) {
-                    Error::UnsupportedCalculator
-                } else {
-                    Error::NotARom
-                })?;
+        let Some(fits) = start.and_then(|start| model_at(start.pc)) else {
+            return Self::from_ti92_dump(bytes);
+        };
         let model = match fits {
             CalculatorModel::Ti89 if is_dump => model_of_dump(bytes),
             CalculatorModel::Ti89 => None,
@@ -105,6 +100,25 @@ impl RomImage {
             contents,
             model,
             fits,
+        })
+    }
+
+    /// Reads a dump of an original TI-92. Others than the first version, or with
+    /// the ROM at another address, are recognised but cannot be emulated.
+    fn from_ti92_dump(bytes: &[u8]) -> Result<Self, Error> {
+        let model = CalculatorModel::Ti92;
+        let spec = model.spec();
+        let is_size = matches!(bytes.len(), 0x10_0000 | 0x20_0000);
+        let start = ti92_start(bytes)
+            .filter(|_| is_size)
+            .ok_or(Error::NotARom)?;
+        if bytes.len() != spec.flash_size || start.pc < spec.flash_base {
+            return Err(Error::UnsupportedCalculator);
+        }
+        Ok(Self {
+            contents: Contents::Dump(bytes.to_vec()),
+            model: Some(model),
+            fits: model,
         })
     }
 
@@ -199,14 +213,6 @@ impl Record<'_> {
     }
 }
 
-/// Whether this is a dump of a TI-92 without flash, which starts with the first
-/// stack pointer and PC.
-fn is_original_ti92(bytes: &[u8]) -> bool {
-    let is_size = matches!(bytes.len(), 0x10_0000 | 0x20_0000);
-    let vectors = (long(bytes, 0), long(bytes, 4));
-    is_size && matches!(vectors, (Some(1..=0x4_0000), Some(0x20_0000..=0x5F_FFFF)))
-}
-
 /// The record with the system. A license may come before it or enclose it.
 fn system_record(mut bytes: &[u8]) -> Option<Record<'_>> {
     loop {
@@ -237,9 +243,24 @@ fn record(bytes: &[u8]) -> Option<Record<'_>> {
     })
 }
 
-/// Finds where the CPU starts, given all of the flash.
-pub(crate) fn find_start(flash: &[u8]) -> Option<Start> {
-    start_of(flash.get(SYSTEM..)?)
+/// Finds where the CPU starts, given all of the flash or ROM.
+pub(crate) fn find_start(flash: &[u8], model: CalculatorModel) -> Option<Start> {
+    match model {
+        CalculatorModel::Ti92 => ti92_start(flash),
+        _ => start_of(flash.get(SYSTEM..)?),
+    }
+}
+
+/// The start of a TI-92 without flash. Its ROM begins with the first stack
+/// pointer and PC, as a 68000 expects.
+fn ti92_start(rom: &[u8]) -> Option<Start> {
+    let start = Start {
+        stack: long(rom, 0)?,
+        pc: long(rom, 4)?,
+    };
+    let is_in_ram = (1..=0x4_0000).contains(&start.stack);
+    let is_in_rom = (0x20_0000..0x60_0000).contains(&start.pc) && start.pc.is_multiple_of(2);
+    (is_in_ram && is_in_rom).then_some(start)
 }
 
 /// Finds the start in a system: a field `807F` of four `CC` bytes, and then the
@@ -331,7 +352,7 @@ mod tests {
         assert_eq!(flash[0x1_2000..][..PEDROM_TITANIUM.len()], *PEDROM_TITANIUM);
         assert_eq!(flash.last(), Some(&0xFF));
 
-        let start = find_start(&flash).unwrap();
+        let start = find_start(&flash, CalculatorModel::Ti89Ti).unwrap();
         assert_eq!((start.stack, start.pc), (0x4C00, 0x81_2188));
     }
 
@@ -411,11 +432,32 @@ mod tests {
         let mut app = record("cellsheet", 0x98, b"an application");
         app[DATA_TYPE] = 0x24;
         assert_eq!(error(&app), Some(Error::NotASystem));
+    }
 
-        // The original TI-92: a stack pointer in RAM and a PC in the flash.
-        let mut ti92 = vec![0; 1 << 20];
-        ti92[..8].copy_from_slice(&[0, 0, 0x4C, 0, 0, 0x40, 0x10, 0]);
-        assert_eq!(error(&ti92), Some(Error::UnsupportedCalculator));
+    #[test]
+    fn only_a_ti92_with_1_mb_at_400000_is_read() {
+        const MB: usize = 1 << 20;
+        let dump = |size: usize, stack: u32, pc: u32| {
+            let mut bytes = vec![0; size];
+            bytes[..4].copy_from_slice(&stack.to_be_bytes());
+            bytes[4..8].copy_from_slice(&pc.to_be_bytes());
+            RomImage::from_bytes(&bytes)
+        };
+        let rom = dump(MB, 0x4440, 0x40_0100).unwrap();
+        assert_eq!(rom.model(), Some(CalculatorModel::Ti92));
+        assert!(matches!(
+            rom.flash(CalculatorModel::Ti92Plus),
+            Err(Error::WrongModel {
+                rom: CalculatorModel::Ti92,
+                ..
+            })
+        ));
+        let unsupported = Some(Error::UnsupportedCalculator);
+        assert_eq!(dump(2 * MB, 0x4440, 0x40_0100).err(), unsupported);
+        assert_eq!(dump(MB, 0x4440, 0x20_0100).err(), unsupported);
+        for (stack, pc) in [(0, 0x40_0100), (0x4440, 0x40_0101), (0x4440, 0x60_0000)] {
+            assert_eq!(dump(MB, stack, pc).err(), Some(Error::NotARom));
+        }
     }
 
     #[test]

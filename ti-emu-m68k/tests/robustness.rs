@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Random, checksum, pedrom, seconds, type_keys};
+use common::{Random, checksum, pedrom, seconds, ti92_rom, type_keys};
 use ti_emu_m68k::m68k_emu::SNAPSHOT_LENGTH;
 use ti_emu_m68k::{Calculator, CalculatorModel, KeyMask, RomImage};
 
@@ -49,11 +49,21 @@ fn random_programs_never_panic() {
     /// Where the system starts, as its header says.
     const START: usize = 0x188;
     let mut random = Random(2);
-    for number in 0..200 {
-        let mut system = PEDROM_RAW.to_vec();
-        random.fill(&mut system[START..]);
+    for number in 0..300 {
+        let model = [
+            CalculatorModel::Ti89,
+            CalculatorModel::TiV200,
+            CalculatorModel::Ti92,
+        ][number % 3];
+        let system = if model == CalculatorModel::Ti92 {
+            let code: Vec<_> = (0..1_000).map(|_| random.next() as u16).collect();
+            ti92_rom(&code)
+        } else {
+            let mut system = PEDROM_RAW.to_vec();
+            random.fill(&mut system[START..]);
+            system
+        };
         let rom = RomImage::from_bytes(&system).unwrap();
-        let model = [CalculatorModel::Ti89, CalculatorModel::TiV200][number % 2];
         let mut calc = Calculator::with_model(rom, model).unwrap();
         for _ in 0..4 {
             let key = KeyMask::from_bits_truncate(1 << random.below(90));

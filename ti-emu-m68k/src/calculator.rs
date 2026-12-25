@@ -63,7 +63,7 @@ impl<D: M68kDebugger> Calculator<D> {
     ) -> Result<Self, Error> {
         let model = model.or(rom.model()).ok_or(Error::UnknownModel)?;
         let flash = rom.flash(model)?;
-        let start = find_start(&flash).ok_or(Error::DamagedRom)?;
+        let start = find_start(&flash, model).ok_or(Error::DamagedRom)?;
         #[cfg(feature = "logging")]
         log::info!("{model}: starting at {:#x}", start.pc);
         Ok(Self::from_flash(
@@ -117,7 +117,7 @@ impl<D: M68kDebugger> Calculator<D> {
     /// then nothing has changed.
     pub fn reset(&mut self) -> Result<(), Error> {
         let flash = self.cpu.bus.flash.bytes();
-        let start = find_start(flash).ok_or(Error::DamagedRom)?;
+        let start = find_start(flash, self.model()).ok_or(Error::DamagedRom)?;
         self.cpu.bus = Machine::new(self.model(), flash.to_vec());
         self.start(start.stack, start.pc);
         Ok(())

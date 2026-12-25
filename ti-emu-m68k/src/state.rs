@@ -90,6 +90,7 @@ const fn model_number(model: CalculatorModel) -> u8 {
         CalculatorModel::Ti89Ti => 1,
         CalculatorModel::Ti92Plus => 2,
         CalculatorModel::TiV200 => 3,
+        CalculatorModel::Ti92 => 4,
     }
 }
 
@@ -234,5 +235,29 @@ mod tests {
         let sum = checksum(&bytes);
         bytes.extend_from_slice(&sum);
         assert!(calculator().load_state(&bytes).is_err());
+    }
+
+    #[test]
+    fn the_ti92_keeps_its_own_states() {
+        let new = |model: CalculatorModel| {
+            let rom = vec![0xFF; model.spec().flash_size];
+            Calculator::from_flash(model, rom, 0x4C00, 0x1000, m68k_emu::NullDebugger)
+        };
+        let mut ti92 = new(CalculatorModel::Ti92);
+        ti92.run(100_000);
+        ti92.cpu.bus.write(0x60_0001, 1);
+        ti92.cpu.bus.write(0x1_FFFF, 0x5A);
+        let state = ti92.save_state();
+
+        let mut restored = new(CalculatorModel::Ti92);
+        restored.load_state(&state).unwrap();
+        assert_eq!(restored.peek(0x1_FFFF), 0x5A);
+        assert!(restored.save_state() == state);
+
+        let other = Err(Error::InvalidState("it is from another model"));
+        let mut plus = new(CalculatorModel::Ti92Plus);
+        assert_eq!(plus.load_state(&state), other);
+        assert_eq!(restored.load_state(&plus.save_state()), other);
+        assert!(restored.save_state() == state);
     }
 }

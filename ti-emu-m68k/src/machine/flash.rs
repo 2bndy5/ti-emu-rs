@@ -21,19 +21,20 @@ enum Phase {
     Identify,
 }
 
-/// The flash chip. Offsets past its end start again at 0.
+/// The flash chip, or a ROM. Offsets past its end start again at 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Flash {
     /// A power of two of them.
     bytes: Vec<u8>,
-    maker: u8,
+    /// Who made the chip, or `None` for a ROM, which ignores writes.
+    maker: Option<u8>,
     phase: Phase,
     /// Whether reads give the status. It is always "done", which is all ones.
     shows_status: bool,
 }
 
 impl Flash {
-    pub fn new(bytes: Vec<u8>, maker: u8) -> Self {
+    pub fn new(bytes: Vec<u8>, maker: Option<u8>) -> Self {
         Self {
             bytes,
             maker,
@@ -80,7 +81,7 @@ impl Flash {
     fn code(&self, offset: usize) -> u16 {
         const DEVICE: u16 = 0xB5;
         match offset & (BLOCK - 2) {
-            0 => self.maker.into(),
+            0 => self.maker.unwrap_or_default().into(),
             2 => DEVICE,
             _ => 0xFFFF,
         }
@@ -88,6 +89,9 @@ impl Flash {
 
     /// Writes one byte: a command, or data after a command to program.
     pub fn write(&mut self, offset: usize, value: u8) {
+        if self.maker.is_none() {
+            return;
+        }
         let index = self.index(offset);
         self.phase = match (self.phase, value) {
             (Phase::Program(left), _) => {
@@ -164,7 +168,7 @@ mod tests {
     }
 
     fn zeros() -> Flash {
-        Flash::new(vec![0; 4 * BLOCK], 0xB0)
+        Flash::new(vec![0; 4 * BLOCK], Some(0xB0))
     }
 
     #[test]
@@ -223,6 +227,6 @@ mod tests {
     fn offsets_wrap() {
         let mut bytes = vec![0; BLOCK];
         bytes[5] = 7;
-        assert_eq!(Flash::new(bytes, 0x89).byte(BLOCK + 5), 7);
+        assert_eq!(Flash::new(bytes, Some(0x89)).byte(BLOCK + 5), 7);
     }
 }

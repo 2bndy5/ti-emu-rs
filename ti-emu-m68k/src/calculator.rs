@@ -75,7 +75,7 @@ impl<D: M68kDebugger> Calculator<D> {
         ))
     }
 
-    fn from_flash(
+    pub(crate) fn from_flash(
         model: CalculatorModel,
         flash: Vec<u8>,
         stack: u32,
@@ -177,7 +177,12 @@ impl<D: M68kDebugger> Calculator<D> {
     /// Draws the screen again.
     pub(crate) fn draw(&mut self) {
         let machine = &self.cpu.bus;
-        screen::draw(&machine.ram, &machine.ports, &mut self.display);
+        screen::draw(
+            &machine.ram,
+            &machine.ports,
+            machine.model,
+            &mut self.display,
+        );
     }
 
     /// The screen at the end of the last run or step. A pixel is 0 or, where it
@@ -250,7 +255,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::Calculator;
-    use crate::CalculatorModel::{self, Ti89, Ti89Ti, Ti92Plus, TiV200};
+    use crate::CalculatorModel::{self, Ti89, Ti89Ti, Ti92, Ti92Plus, TiV200};
     use crate::{Error, KeyMask, RomImage};
     use m68k_emu::{RunState, StatusRegister};
 
@@ -271,6 +276,8 @@ mod tests {
     fn program(model: CalculatorModel, code: &[u16]) -> Calculator {
         let flash = vec![0xFF; model.spec().flash_size];
         let mut calc = Calculator::from_flash(model, flash, 0x4C00, CODE, m68k_emu::NullDebugger);
+        // All of the TI-92's RAM is there only with this.
+        poke(&mut calc, 0x60_0000, &[u16::from(model == Ti92)]);
         for vector in 2..64 {
             poke(&mut calc, vector * 4, &[0, LOOP as u16]);
         }
@@ -306,6 +313,12 @@ mod tests {
             ),
             (Ti92Plus, &[0x4_1000], &[0x20_0000, 0x40_0000], &[0x80_0000]),
             (TiV200, &[0x4_1000], &[0x20_0000], &[0x60_0010, 0x80_0000]),
+            (
+                Ti92,
+                &[0x2_1000, 0x1E_1000],
+                &[0x40_0000, 0x50_0000],
+                &[0x20_0000, 0x80_0000],
+            ),
         ] {
             let mut calc = program(model, &[0xABCD]);
             for &address in ram {
@@ -313,7 +326,7 @@ mod tests {
             }
             let mut bytes = vec![0xFF; model.spec().flash_size];
             bytes[..2].copy_from_slice(&[0x12, 0x34]);
-            calc.cpu.bus.flash = crate::machine::flash::Flash::new(bytes, 0);
+            calc.cpu.bus.flash = crate::machine::flash::Flash::new(bytes, Some(0));
             for &address in flash {
                 assert_eq!(calc.cpu.bus.word(address), 0x1234, "{model} {address:#x}");
             }
@@ -330,7 +343,7 @@ mod tests {
         let mut bytes = vec![0; 4 << 20];
         bytes[2 << 20] = 0x77;
         let mut machine = calc.cpu.bus.clone();
-        machine.flash = crate::machine::flash::Flash::new(bytes, 0);
+        machine.flash = crate::machine::flash::Flash::new(bytes, Some(0));
         assert_eq!(machine.byte(0x40_0000), 0x77);
     }
 
@@ -342,7 +355,8 @@ mod tests {
             poke(&mut calc, 0x70_0002, &[0x5566]);
             poke(&mut calc, 0x71_0002, &[0x7788]);
             assert_eq!(calc.peek(0x60_0015), 0x1B);
-            assert_eq!(calc.peek(0x70_0003), 0x66);
+            let expected = if model == Ti92 { 0x14 } else { 0x66 };
+            assert_eq!(calc.peek(0x70_0003), expected);
             let expected = if model == Ti89Ti { 0x88 } else { 0x14 };
             assert_eq!(calc.peek(0x71_0003), expected);
         }
@@ -508,5 +522,49 @@ mod tests {
         let mut calc = program(Ti89, &[0x60FE]);
         assert_eq!(calc.reset(), Err(Error::DamagedRom));
         assert_eq!(calc.registers().pc(), CODE);
+    }
+
+    #[test]
+    fn the_ti92_misses_half_of_256_kb() {
+        let mut calc = program(Ti92, &[]);
+        poke(&mut calc, 0x5344, &[0x1111, 0x2222]);
+        assert_eq!(calc.cpu.bus.word(0x2_5346), 0x2222);
+        assert_eq!(calc.cpu.bus.word(0x1E_5346), 0x2222);
+
+        poke(&mut calc, 0x60_0000, &[0x0000]);
+        poke(&mut calc, 0x5344, &[0x3333, 0x56A9]);
+        assert_eq!(calc.cpu.bus.word(0x5344), 0x3333);
+        assert_eq!(calc.cpu.bus.word(0x5346), 0x1414);
+
+        poke(&mut calc, 0x60_0000, &[0x0001]);
+        assert_eq!(calc.cpu.bus.word(0x5346), 0x2222);
+    }
+
+    #[test]
+    fn the_ti92_has_a_rom_that_nothing_changes() {
+        let mut calc = program(Ti92, &[]);
+        for words in [[0x5050, 0x1010, 0x1234], [0x2020, 0xD0D0, 0x9090]] {
+            for word in words {
+                poke(&mut calc, 0x40_0000, &[word]);
+            }
+            assert_eq!(calc.cpu.bus.word(0x40_0000), 0xFFFF);
+            assert_eq!(calc.cpu.bus.word(0x50_0002), 0xFFFF);
+        }
+        for address in [0x20_0000, 0x3F_FFFE, 0x70_001E, 0x71_0046, 0x80_0000] {
+            poke(&mut calc, address, &[0x0404]);
+            assert_eq!(calc.cpu.bus.word(address), 0x1414, "{address:#x}");
+        }
+    }
+
+    #[test]
+    fn the_ti92_ticks_at_its_own_rate() {
+        // Interrupt 1 comes every 64 ticks. Its handler counts in D0.
+        let mut calc = program(Ti92, &[0x46FC, 0x2000, 0x60FE]);
+        poke(&mut calc, 25 * 4, &[0x0000, 0x0E00]);
+        poke(&mut calc, 0x0E00, &[0x5280, 0x4E73]);
+        poke(&mut calc, 0x60_0014, &[0x0002]);
+        calc.run(10_000_000);
+        let expected = 10_000_000 / (427 * 64);
+        assert!((expected - 1..=expected + 1).contains(&data(&calc, 0)));
     }
 }

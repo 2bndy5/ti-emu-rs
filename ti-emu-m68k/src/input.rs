@@ -769,7 +769,9 @@ const LARGE_LAYOUT: [MatrixKey; 76] = [
 fn layout_for_model(model: CalculatorModel) -> &'static [MatrixKey] {
     match model {
         CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => &TI89_LAYOUT,
-        CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => &LARGE_LAYOUT,
+        CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
+            &LARGE_LAYOUT
+        }
     }
 }
 
@@ -831,6 +833,7 @@ mod tests {
             (CalculatorModel::Ti89Ti, &TI89[..]),
             (CalculatorModel::Ti92Plus, &LARGE[..]),
             (CalculatorModel::TiV200, &LARGE[..]),
+            (CalculatorModel::Ti92, &LARGE[..]),
         ] {
             for (name, key) in KeyMask::all().iter_names() {
                 let mut expected = [0; 10];

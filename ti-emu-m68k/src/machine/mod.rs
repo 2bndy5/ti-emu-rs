@@ -75,23 +75,26 @@ impl Machine {
         let address = address & 0xFF_FFFF;
         let offset = address as usize;
         let ram_size = self.model.spec().ram_size;
-        let is_titanium = self.model == CalculatorModel::Ti89Ti;
+        let gate_array = self.model.spec().gate_array;
         match address {
             0x60_0000..=0x6F_FFFF => return Place::Ports1(offset % 32),
-            0x70_0000..=0x70_FFFF => return Place::Ports2(offset % 32),
-            0x71_0000..=0x71_FFFF if is_titanium => return Place::Ports3(offset % 256),
+            0x70_0000..=0x70_FFFF if gate_array > 1 => return Place::Ports2(offset % 32),
+            0x71_0000..=0x71_FFFF if gate_array == 3 => return Place::Ports3(offset % 256),
             _ => {}
         }
-        let (has_ram, has_flash) = if is_titanium {
-            (
+        let (has_ram, has_flash) = match gate_array {
+            1 => (
+                address < 0x20_0000 && !self.is_missing(address),
+                (0x40_0000..0x60_0000).contains(&address),
+            ),
+            3 => (
                 address < 0x60_0000 && offset % 0x20_0000 < ram_size,
                 (0x80_0000..0xC0_0000).contains(&address),
-            )
-        } else {
-            (
+            ),
+            _ => (
                 address < 0x20_0000,
                 (0x20_0000..0x60_0000).contains(&address),
-            )
+            ),
         };
         if has_ram {
             Place::Ram(offset % ram_size)
@@ -102,6 +105,15 @@ impl Machine {
         } else {
             Place::Nothing
         }
+    }
+
+    /// Whether hardware 1 expects RAM here that the calculator does not have.
+    ///
+    /// While bit 0 of `$600001` is clear, it takes every second word from another
+    /// 128 KB. A system finds out in this way how much there is.
+    fn is_missing(&self, address: u32) -> bool {
+        let is_interleaved = self.ports.io1[1] & 1 == 0;
+        is_interleaved && self.model.spec().ram_size == 0x2_0000 && address & 2 != 0
     }
 
     /// Reads a byte without any effect on the machine.

@@ -149,13 +149,15 @@ impl Saved for Flash {
             _ => return Err(Error::InvalidState("it is damaged")),
         };
         self.shows_status = from.bool()?;
-        Ok(())
+        // A ROM takes no commands, so nothing could end one.
+        ensure(self.maker.is_some() || (self.phase == Phase::Ready && !self.shows_status))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Flash;
+    use crate::state::{Reader, Saved};
 
     const BLOCK: usize = 0x1_0000;
 
@@ -228,5 +230,24 @@ mod tests {
         let mut bytes = vec![0; BLOCK];
         bytes[5] = 7;
         assert_eq!(Flash::new(bytes, Some(0x89)).byte(BLOCK + 5), 7);
+    }
+
+    #[test]
+    fn a_rom_is_never_in_the_middle_of_a_command() {
+        let load = |commands: &[u8], maker| {
+            let mut chip = Flash::new(vec![0x77; BLOCK], Some(0x89));
+            for &command in commands {
+                chip.write(0, command);
+            }
+            let mut state = Vec::new();
+            chip.save(&mut state);
+            Flash::new(vec![0; BLOCK], maker).load(&mut Reader::new(&state))
+        };
+        // Waiting for data, showing the codes, and showing the status.
+        for commands in [&[0x10][..], &[0x90], &[0x20, 0xD0]] {
+            assert!(load(commands, Some(0x89)).is_ok());
+            assert!(load(commands, None).is_err());
+        }
+        assert!(load(&[], None).is_ok());
     }
 }

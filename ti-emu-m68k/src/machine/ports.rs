@@ -22,7 +22,7 @@ const CLOCKS_PER_SECOND: u64 = CalculatorModel::Ti89Ti.clocks_per_second();
 pub(crate) struct Ports {
     /// `$600000`, on every model.
     pub io1: [u8; 32],
-    /// `$700000`, on every model.
+    /// `$700000`, on all models but the original TI-92.
     pub io2: [u8; 32],
     /// `$710000`, on the Titanium.
     pub io3: [u8; 256],

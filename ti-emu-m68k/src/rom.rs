@@ -84,10 +84,15 @@ impl RomImage {
             start_of(&bytes[..bytes.len().min(RAW_MARKER_END)])
         };
         let Some(fits) = start.and_then(|start| model_at(start.pc)) else {
+            if is_dump && model_of_dump(bytes).is_some() {
+                return Err(Error::DamagedRom);
+            }
             return Self::from_ti92_dump(bytes);
         };
         let model = match fits {
-            CalculatorModel::Ti89 if is_dump => model_of_dump(bytes),
+            // The Voyage 200 has its flash at the same address.
+            CalculatorModel::Ti89 if is_dump => model_of_dump(bytes)
+                .filter(|model| model.spec().flash_base == fits.spec().flash_base),
             CalculatorModel::Ti89 => None,
             _ => Some(fits),
         };
@@ -290,15 +295,17 @@ fn model_at(pc: u32) -> Option<CalculatorModel> {
     }
 }
 
-/// Tells a TI-89 from a Voyage 200 by the dump's hardware block.
+/// The model that the hardware block of a dump names.
 fn model_of_dump(flash: &[u8]) -> Option<CalculatorModel> {
-    // Both have their flash at the same address.
-    let base = CalculatorModel::Ti89.spec().flash_base;
-    let block = long(flash, 0x104)?.checked_sub(base)?;
-    let id = long(flash, block as usize + 2)?;
-    [CalculatorModel::Ti89, CalculatorModel::TiV200]
-        .into_iter()
-        .find(|model| model.spec().hardware_id == id)
+    let address = long(flash, 0x104)?;
+    CalculatorModel::ALL.into_iter().find(|model| {
+        let spec = model.spec();
+        let id = address
+            .checked_sub(spec.flash_base)
+            .and_then(|block| long(flash, block as usize + 2));
+        // A ROM has no such block.
+        spec.flash_maker.is_some() && id == Some(spec.hardware_id)
+    })
 }
 
 #[cfg(test)]
@@ -432,6 +439,24 @@ mod tests {
         let mut app = record("cellsheet", 0x98, b"an application");
         app[DATA_TYPE] = 0x24;
         assert_eq!(error(&app), Some(Error::NotASystem));
+    }
+
+    #[test]
+    fn a_dump_without_its_system_is_damaged() {
+        for model in CalculatorModel::ALL {
+            let spec = model.spec();
+            if spec.flash_maker.is_none() {
+                continue;
+            }
+            let mut dump = vec![0xFF; spec.flash_size];
+            write_hardware_block(&mut dump, model);
+            let error = |dump: &[u8]| RomImage::from_bytes(dump).err();
+            assert_eq!(error(&dump), Some(Error::DamagedRom), "{model}");
+            // The boot code is still there, and starts like a TI-92's ROM.
+            dump[..4].copy_from_slice(&0x4C00_u32.to_be_bytes());
+            dump[4..8].copy_from_slice(&(spec.flash_base + 0x200).to_be_bytes());
+            assert_eq!(error(&dump), Some(Error::DamagedRom), "{model}");
+        }
     }
 
     #[test]

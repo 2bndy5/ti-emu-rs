@@ -112,6 +112,9 @@ impl<D: M68kDebugger> Calculator<D> {
 
     /// Continues from a state that a calculator of the same model saved.
     ///
+    /// The [clock speed](Self::set_clock_speed) and the keys that are down become
+    /// those of the state.
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidState`], and then nothing has changed.

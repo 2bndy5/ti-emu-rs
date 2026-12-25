@@ -126,14 +126,14 @@ All time outside of the CPU stays in clocks of the real calculator: `run`,
 faster CPU executes more instructions in it. At the real speed nothing changes.
 
 The speed is part of a saved state, since the continuation depends on it.
-`reset` keeps it. A lower speed than 1 MHz counts as 1 MHz, so that no
-instruction takes as long as a millisecond. How fast the computer can go is the
-app's concern.
+`reset` keeps it. Speeds are limited to 1 MHz to 1 GHz, so that no instruction
+takes as long as a millisecond, and time never stops. How fast the computer can
+go is the app's concern.
 
 ## Public API
 
-- `Calculator::set_clock_speed(clocks_per_second: u32)` and
-  `Calculator::clock_speed() -> u32`. It starts at the model's real speed.
+- `Calculator::set_clock_speed(clocks_per_second: u64)` and
+  `Calculator::clock_speed() -> u64`. It starts at the model's real speed.
 - `CalculatorModel::Ti92`, shown as `TI-92`, and part of `ALL`.
 - `CalculatorModel::clocks_per_second() -> u64`: 10,000,000 for the TI-92 and
   12,000,000 for the others. `run` counts clocks, so apps need it to keep time.

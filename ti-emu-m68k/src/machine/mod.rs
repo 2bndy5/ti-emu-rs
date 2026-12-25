@@ -6,7 +6,7 @@ pub(crate) mod ports;
 pub(crate) mod screen;
 pub(crate) mod timers;
 
-use crate::state::{LAST_CLOCK, Reader, Saved};
+use crate::state::{LAST_CLOCK, Reader, Saved, ensure};
 use crate::{CalculatorModel, Error};
 use flash::Flash;
 use keyboard::Keyboard;
@@ -22,10 +22,35 @@ const ON_KEY: usize = 0x1A;
 const COLUMNS: usize = 0x1B;
 const SLEEP: usize = 0x05;
 
+/// How fast the CPU runs, and since when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Speed {
+    pub clocks_per_second: u64,
+    /// The CPU's clock when this speed was chosen.
+    pub since: u64,
+    /// The machine time then, without the clocks slept.
+    pub time: u64,
+}
+
+impl Speed {
+    /// Below, one instruction could take a millisecond. Above, time would hardly
+    /// go on.
+    const LIMITS: core::ops::RangeInclusive<u64> = 1_000_000..=1_000_000_000;
+
+    const fn new(clocks_per_second: u64) -> Self {
+        Self {
+            clocks_per_second,
+            since: 0,
+            time: 0,
+        }
+    }
+}
+
 /// Everything in the calculator but the CPU.
 ///
-/// Machine time is the CPU's clock plus the clocks slept. Devices change only
-/// at ticks, so the result does not depend on how a run is divided.
+/// Machine time is in clocks of the real calculator, whatever the speed of the
+/// CPU is. [`Machine::time`] gives it. Devices change only at ticks, so the
+/// result does not depend on how a run is divided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Machine {
     pub model: CalculatorModel,
@@ -38,8 +63,11 @@ pub(crate) struct Machine {
     pub pending: u8,
     /// Whether the CPU waits for an interrupt that wakes it.
     pub asleep: bool,
-    /// The clocks slept, which the CPU does not count.
+    /// The machine time slept, which the CPU does not count.
     pub slept: u64,
+    pub speed: Speed,
+    /// Whether that is the speed of the real calculator, for a quick answer.
+    has_real_speed: bool,
     /// The machine time up to which the devices have run.
     pub now: u64,
 }
@@ -67,8 +95,46 @@ impl Machine {
             pending: 0,
             asleep: false,
             slept: 0,
+            speed: Speed::new(model.clocks_per_second()),
+            has_real_speed: true,
             now: 0,
         }
+    }
+
+    /// The machine time at this clock of the CPU.
+    #[inline]
+    pub fn time(&self, cpu_clock: u64) -> u64 {
+        let speed = self.speed;
+        let clocks = cpu_clock.saturating_sub(speed.since);
+        let passed = if self.has_real_speed {
+            clocks
+        } else {
+            self.scale(clocks)
+        };
+        speed.time.saturating_add(passed).saturating_add(self.slept)
+    }
+
+    /// The machine time that these clocks of the CPU take.
+    fn scale(&self, clocks: u64) -> u64 {
+        let clocks_per_second = self.speed.clocks_per_second;
+        let real = self.model.clocks_per_second();
+        if let Some(product) = clocks.checked_mul(real) {
+            product / clocks_per_second
+        } else {
+            let passed = u128::from(clocks) * u128::from(real) / u128::from(clocks_per_second);
+            u64::try_from(passed).unwrap_or(u64::MAX)
+        }
+    }
+
+    /// Changes the CPU's speed from this clock of the CPU on.
+    pub fn set_speed(&mut self, clocks_per_second: u64, cpu_clock: u64) {
+        let limits = Speed::LIMITS;
+        self.speed = Speed {
+            clocks_per_second: clocks_per_second.clamp(*limits.start(), *limits.end()),
+            since: cpu_clock,
+            time: self.time(cpu_clock) - self.slept,
+        };
+        self.has_real_speed = self.speed.clocks_per_second == self.model.clocks_per_second();
     }
 
     fn place(&self, address: u32) -> Place {
@@ -225,8 +291,11 @@ impl Saved for Machine {
         self.ports.save(out);
         self.keyboard.save(out);
         out.extend([self.timers.counter, self.pending, self.asleep.into()]);
-        // `now` is not saved, since it is the CPU's clock plus this.
-        out.extend(self.slept.to_be_bytes());
+        // `now` is not saved, since it follows from the CPU's clock and these.
+        let speed = self.speed;
+        for value in [self.slept, speed.clocks_per_second, speed.since, speed.time] {
+            out.extend(value.to_be_bytes());
+        }
     }
 
     fn load(&mut self, from: &mut Reader<'_>) -> Result<(), Error> {
@@ -238,13 +307,20 @@ impl Saved for Machine {
         self.pending = from.u8()?;
         self.asleep = from.bool()?;
         self.slept = from.u64(LAST_CLOCK)?;
+        self.speed = Speed {
+            clocks_per_second: from.u64(*Speed::LIMITS.end())?,
+            since: from.u64(LAST_CLOCK)?,
+            time: from.u64(LAST_CLOCK)?,
+        };
+        ensure(Speed::LIMITS.contains(&self.speed.clocks_per_second))?;
+        self.has_real_speed = self.speed.clocks_per_second == self.model.clocks_per_second();
         Ok(())
     }
 }
 
 impl M68kBus for Machine {
     fn read(&mut self, access: Access) -> Result<Reply, BusFault> {
-        self.advance(access.clock + self.slept);
+        self.advance(self.time(access.clock));
         let address = access.address;
         let data = match access.lanes {
             Lanes::Word => self.word(address),
@@ -255,7 +331,7 @@ impl M68kBus for Machine {
     }
 
     fn write(&mut self, access: Access, data: u16) -> Result<Wait, BusFault> {
-        self.advance(access.clock + self.slept);
+        self.advance(self.time(access.clock));
         let [upper, lower] = data.to_be_bytes();
         if access.lanes != Lanes::Lower {
             self.write(access.address, upper);
@@ -267,7 +343,7 @@ impl M68kBus for Machine {
     }
 
     fn interrupt_level(&mut self, clock: u64) -> u8 {
-        self.advance(clock + self.slept);
+        self.advance(self.time(clock));
         self.pending.checked_ilog2().unwrap_or(0) as u8
     }
 

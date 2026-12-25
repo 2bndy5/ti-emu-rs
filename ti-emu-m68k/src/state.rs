@@ -134,13 +134,15 @@ impl<D: M68kDebugger> Calculator<D> {
         }
         let cpu = CpuState::from_bytes(&reader.array::<SNAPSHOT_LENGTH>()?).map_err(|_| DAMAGED)?;
         ensure(cpu.clock <= LAST_CLOCK)?;
-        // No instruction takes longer than a tick.
-        let overshoot = reader.u64(model.spec().tick)?;
+        // No instruction takes longer than a millisecond.
+        let overshoot = reader.u64(model.clocks_per_second() / 1_000)?;
         let mut machine = Machine::new(model, vec![0; model.spec().flash_size]);
         machine.load(&mut reader)?;
         ensure(reader.rest.is_empty())?;
 
-        machine.now = cpu.clock + machine.slept;
+        ensure(machine.speed.since <= cpu.clock)?;
+        machine.now = machine.time(cpu.clock);
+        ensure(machine.now <= 2 * LAST_CLOCK)?;
         self.cpu.set_state(cpu);
         self.cpu.bus = machine;
         self.overshoot = overshoot;
@@ -204,6 +206,9 @@ mod tests {
             assert_eq!(result, Err(Error::InvalidState("it is damaged")));
         };
         refused(|calc| calc.cpu.bus.slept = 1 << 61);
+        refused(|calc| calc.cpu.bus.speed.clocks_per_second = 0);
+        refused(|calc| calc.cpu.bus.speed.since = 1 << 50);
+        refused(|calc| calc.cpu.bus.speed.time = 1 << 61);
         refused(|calc| calc.overshoot = 1 << 20);
         refused(|calc| {
             let mut state = calc.cpu.state();
@@ -235,6 +240,19 @@ mod tests {
         let sum = checksum(&bytes);
         bytes.extend_from_slice(&sum);
         assert!(calculator().load_state(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_state_keeps_the_speed() {
+        let mut calc = calculator();
+        calc.set_clock_speed(50_000_000);
+        calc.run(100_000);
+        let state = calc.save_state();
+        let mut restored = calculator();
+        restored.load_state(&state).unwrap();
+        assert_eq!(restored.clock_speed(), 50_000_000);
+        assert_eq!(restored.clock(), calc.clock());
+        assert!(restored.save_state() == state);
     }
 
     #[test]

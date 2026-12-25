@@ -109,7 +109,7 @@ impl<D: M68kDebugger> Calculator<D> {
     /// has crashed the calculator.
     ///
     /// Only the flash keeps its contents. The time starts again at 0, and no key
-    /// is down.
+    /// is down. The [clock speed](Self::set_clock_speed) stays.
     ///
     /// # Errors
     ///
@@ -118,7 +118,9 @@ impl<D: M68kDebugger> Calculator<D> {
     pub fn reset(&mut self) -> Result<(), Error> {
         let flash = self.cpu.bus.flash.bytes();
         let start = find_start(flash, self.model()).ok_or(Error::DamagedRom)?;
+        let speed = self.clock_speed();
         self.cpu.bus = Machine::new(self.model(), flash.to_vec());
+        self.cpu.bus.set_speed(speed, 0);
         self.start(start.stack, start.pc);
         Ok(())
     }
@@ -129,7 +131,7 @@ impl<D: M68kDebugger> Calculator<D> {
         self.cpu.bus.model
     }
 
-    /// Runs for a time in clocks. A second has
+    /// Runs for a time in clocks of the real calculator. A second has
     /// [`clocks_per_second`](CalculatorModel::clocks_per_second).
     ///
     /// Returns how many it ran. The last instruction can end a little late, and
@@ -148,7 +150,8 @@ impl<D: M68kDebugger> Calculator<D> {
     }
 
     /// Runs one instruction, or sleeps for a moment. Returns the clocks this
-    /// took.
+    /// took, which can be 0 if the CPU is [faster](Self::set_clock_speed) than the
+    /// real one.
     pub fn step(&mut self) -> u64 {
         let start = self.clock();
         self.advance_to(start + self.model().spec().tick);
@@ -219,10 +222,39 @@ impl<D: M68kDebugger> Calculator<D> {
         self.cpu.bus.ports.set_time(seconds_since_1997, now);
     }
 
-    /// The calculator's time in clocks since it was switched on.
+    /// The calculator's time since it was switched on, in the clocks that
+    /// [`run`](Self::run) takes.
     #[must_use]
     pub fn clock(&self) -> u64 {
-        self.cpu.state().clock + self.cpu.bus.slept
+        self.cpu.bus.time(self.cpu.state().clock)
+    }
+
+    /// Makes the CPU faster or slower than the real one, from now on.
+    ///
+    /// Nothing else changes its speed: timers, keys and the Titanium's clock go
+    /// on as before. So call [`run`](Self::run) with the same clocks as before,
+    /// and a faster CPU gets more done in them. This helps programs that compute
+    /// a lot.
+    ///
+    /// The speed can be 1 MHz to 1 GHz, and one outside of that becomes the
+    /// nearest. The computer needs more time for a faster CPU, unless the
+    /// calculator sleeps.
+    ///
+    /// ```
+    /// # use ti_emu_m68k::Calculator;
+    /// fn ten_times_as_fast(calculator: &mut Calculator) {
+    ///     calculator.set_clock_speed(10 * calculator.model().clocks_per_second());
+    /// }
+    /// ```
+    pub fn set_clock_speed(&mut self, clocks_per_second: u64) {
+        let clock = self.cpu.state().clock;
+        self.cpu.bus.set_speed(clocks_per_second, clock);
+    }
+
+    /// The speed of the CPU, in clocks per second.
+    #[must_use]
+    pub const fn clock_speed(&self) -> u64 {
+        self.cpu.bus.speed.clocks_per_second
     }
 
     /// The registers of the CPU.
@@ -566,5 +598,85 @@ mod tests {
         calc.run(10_000_000);
         let expected = 10_000_000 / (427 * 64);
         assert!((expected - 1..=expected + 1).contains(&data(&calc, 0)));
+    }
+
+    /// Counts in D0 all the time, and in D1 the interrupts at level 1.
+    fn counter() -> Calculator {
+        let mut calc = program(Ti89, &[0x46FC, 0x2000, 0x5280, 0x60FC]);
+        poke(&mut calc, LOOP, &[0x5281, 0x4E73]);
+        poke(&mut calc, 0x60_0014, &[0x0002]);
+        calc
+    }
+
+    #[test]
+    fn a_faster_cpu_does_more_in_the_same_time() {
+        let counts = |speed| {
+            let mut calc = counter();
+            calc.set_clock_speed(speed);
+            calc.run(SECOND);
+            assert!((SECOND..SECOND + 1_000).contains(&calc.clock()));
+            (f64::from(data(&calc, 0)), data(&calc, 1))
+        };
+        let (real, interrupts) = counts(SECOND);
+        assert_eq!(interrupts, 256);
+        for (speed, factor) in [(10 * SECOND, 10.0), (1_000_000, 1.0 / 12.0)] {
+            let (count, interrupts) = counts(speed);
+            assert!((count / real / factor - 1.0).abs() < 0.02, "{count} {real}");
+            assert!((255..=257).contains(&interrupts), "{interrupts}");
+        }
+    }
+
+    #[test]
+    fn the_speed_can_change_at_any_time() {
+        let mut calc = counter();
+        for number in 0..50 {
+            calc.run(777);
+            let before = calc.clock();
+            calc.set_clock_speed([1_000_000, 7_654_321, SECOND, 400_000_000][number % 4]);
+            assert_eq!(calc.clock(), before);
+            calc.step();
+            assert!(calc.clock() >= before);
+        }
+        assert!((50 * 777..50 * 777 + 10_000).contains(&calc.clock()));
+    }
+
+    #[test]
+    fn the_way_a_run_is_divided_does_not_matter_at_any_speed() {
+        for speed in [7_654_321, 100_000_000] {
+            let (mut long, mut short) = (counter(), counter());
+            long.set_clock_speed(speed);
+            short.set_clock_speed(speed);
+            long.run(1_000_000);
+            for _ in 0..1_000 {
+                short.run(1_000);
+            }
+            assert_eq!(long.clock(), short.clock());
+            assert_eq!(long.cpu.state(), short.cpu.state());
+            assert!(long.cpu.bus == short.cpu.bus);
+        }
+    }
+
+    #[test]
+    fn the_speed_has_limits_and_starts_at_the_real_one() {
+        for model in CalculatorModel::ALL {
+            let mut calc = program(model, &[0x60FE]);
+            assert_eq!(calc.clock_speed(), model.clocks_per_second());
+            calc.set_clock_speed(0);
+            assert_eq!(calc.clock_speed(), 1_000_000);
+            calc.set_clock_speed(u64::MAX);
+            assert_eq!(calc.clock_speed(), 1_000_000_000);
+            assert!(calc.run(1_000) >= 1_000);
+        }
+    }
+
+    #[test]
+    fn a_reset_keeps_the_speed() {
+        let rom = include_bytes!("../tests/roms/pedrom89.tib");
+        let mut calc = Calculator::with_model(RomImage::from_bytes(rom).unwrap(), Ti89).unwrap();
+        calc.set_clock_speed(2 * SECOND);
+        calc.run(1_000);
+        calc.reset().unwrap();
+        assert_eq!(calc.clock_speed(), 2 * SECOND);
+        assert!(calc.clock() < 10);
     }
 }

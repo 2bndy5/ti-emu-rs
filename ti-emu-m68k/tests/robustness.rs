@@ -66,9 +66,10 @@ fn random_programs_never_panic() {
         let rom = RomImage::from_bytes(&system).unwrap();
         let mut calc = Calculator::with_model(rom, model).unwrap();
         for _ in 0..4 {
+            calc.set_clock_speed(random.next() >> random.below(64));
             let key = KeyMask::from_bits_truncate(1 << random.below(90));
             calc.press(key);
-            assert!(calc.run(50_000) > 49_000);
+            assert!(calc.run(10_000) > 9_000);
             calc.release(key);
         }
     }

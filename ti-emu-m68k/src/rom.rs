@@ -167,8 +167,8 @@ fn write_hardware_block(flash: &mut [u8], model: CalculatorModel) {
         1,
         spec.gate_array,
     ];
-    for (slot, long) in flash[0x10A..0x122].chunks_exact_mut(4).zip(longs) {
-        slot.copy_from_slice(&long.to_be_bytes());
+    for (slot, long) in flash[0x10A..0x122].as_chunks_mut().0.iter_mut().zip(longs) {
+        *slot = long.to_be_bytes();
     }
 }
 
@@ -252,7 +252,7 @@ fn model_of_dump(flash: &[u8]) -> Option<CalculatorModel> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 

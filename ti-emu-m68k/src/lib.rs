@@ -7,6 +7,7 @@
     clippy::panic
 )]
 
+mod calculator;
 mod display;
 mod error;
 mod input;
@@ -16,6 +17,7 @@ mod rom;
 
 pub use m68k_emu;
 
+pub use calculator::Calculator;
 pub use display::{DisplayBuffer, DisplayGeometry};
 pub use error::Error;
 pub use input::KeyMask;

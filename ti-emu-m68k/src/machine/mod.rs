@@ -1,11 +1,245 @@
-//! The calculator around the CPU.
+//! The calculator around the CPU: its memory, and the bus that leads to it.
 
 pub(crate) mod flash;
 pub(crate) mod keyboard;
 pub(crate) mod ports;
 pub(crate) mod timers;
 
+use crate::CalculatorModel;
+use flash::Flash;
+use keyboard::Keyboard;
+use m68k_emu::{Access, Acknowledge, BusFault, Lanes, M68kBus, Reply, Wait};
+use ports::{NOTHING, Ports};
+use timers::Timers;
+
 /// The clocks between two ticks of the hardware.
 pub(crate) const TICK: u64 = 732;
 /// The speed of the CPU.
 pub(crate) const CLOCKS_PER_SECOND: u64 = 12_000_000;
+
+const RAM_SIZE: usize = 0x4_0000;
+/// Memory below this address can be protected.
+const PROTECTED_END: u32 = 0x120;
+/// The ports of the first block that have an effect outside of [`Ports`].
+const ROW_MASK: usize = 0x18;
+const ON_KEY: usize = 0x1A;
+const COLUMNS: usize = 0x1B;
+const SLEEP: usize = 0x05;
+
+/// Everything in the calculator but the CPU.
+///
+/// Machine time is the CPU's clock plus the clocks slept. Devices change only
+/// at ticks, so the result does not depend on how a run is divided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Machine {
+    pub model: CalculatorModel,
+    pub ram: Vec<u8>,
+    pub flash: Flash,
+    pub ports: Ports,
+    pub timers: Timers,
+    pub keyboard: Keyboard,
+    /// The interrupts that wait, bit n for level n.
+    pub pending: u8,
+    /// Whether the CPU waits for an interrupt that wakes it.
+    pub asleep: bool,
+    /// The clocks slept, which the CPU does not count.
+    pub slept: u64,
+    /// The machine time up to which the devices have run.
+    pub now: u64,
+}
+
+/// What an address leads to, and where in it.
+enum Place {
+    Ram(usize),
+    Flash(usize),
+    Ports1(usize),
+    Ports2(usize),
+    Ports3(usize),
+    Nothing,
+}
+
+impl Machine {
+    /// `flash` has the size that the model's flash has.
+    pub fn new(model: CalculatorModel, flash: Vec<u8>) -> Self {
+        Self {
+            model,
+            ram: vec![0; RAM_SIZE],
+            flash: Flash::new(flash, model.spec().flash_maker),
+            ports: Ports::new(),
+            timers: Timers::default(),
+            keyboard: Keyboard::new(model),
+            pending: 0,
+            asleep: false,
+            slept: 0,
+            now: 0,
+        }
+    }
+
+    fn place(&self, address: u32) -> Place {
+        let address = address & 0xFF_FFFF;
+        let offset = address as usize;
+        let is_titanium = self.model == CalculatorModel::Ti89Ti;
+        match address {
+            0x60_0000..=0x6F_FFFF => return Place::Ports1(offset % 32),
+            0x70_0000..=0x70_FFFF => return Place::Ports2(offset % 32),
+            0x71_0000..=0x71_FFFF if is_titanium => return Place::Ports3(offset % 256),
+            _ => {}
+        }
+        let (has_ram, has_flash) = if is_titanium {
+            (
+                address < 0x60_0000 && offset % 0x20_0000 < RAM_SIZE,
+                (0x80_0000..0xC0_0000).contains(&address),
+            )
+        } else {
+            (
+                address < 0x20_0000,
+                (0x20_0000..0x60_0000).contains(&address),
+            )
+        };
+        if has_ram {
+            Place::Ram(offset % RAM_SIZE)
+        } else if has_flash {
+            // A smaller flash is there twice.
+            let base = self.model.spec().flash_base;
+            Place::Flash(address.wrapping_sub(base) as usize)
+        } else {
+            Place::Nothing
+        }
+    }
+
+    /// Reads a byte without any effect on the machine.
+    pub fn byte(&self, address: u32) -> u8 {
+        match self.place(address) {
+            Place::Ram(offset) => self.ram[offset],
+            Place::Flash(offset) => self.flash.byte(offset),
+            Place::Ports1(port) => self.port1(port),
+            Place::Ports2(port) => self.ports.read2(port),
+            Place::Ports3(port) => self.ports.read3(port, self.now),
+            Place::Nothing => NOTHING,
+        }
+    }
+
+    /// Reads the word at an even address without any effect on the machine.
+    pub fn word(&self, address: u32) -> u16 {
+        match self.place(address) {
+            Place::Flash(offset) => self.flash.word(offset),
+            _ => u16::from_be_bytes([self.byte(address), self.byte(address + 1)]),
+        }
+    }
+
+    fn port1(&self, port: usize) -> u8 {
+        let io = &self.ports.io1;
+        match port {
+            timers::COUNTER => self.timers.counter,
+            ON_KEY => io[ON_KEY] & !2 | u8::from(!self.keyboard.on_is_down()) << 1,
+            COLUMNS => {
+                let hidden_rows = u16::from_be_bytes([io[ROW_MASK], io[ROW_MASK + 1]]);
+                self.keyboard.columns(hidden_rows)
+            }
+            _ => self.ports.read1(port),
+        }
+    }
+
+    pub fn write(&mut self, address: u32, value: u8) {
+        if address & 0xFF_FFFF < PROTECTED_END && self.ports.io1[1] & 4 != 0 {
+            #[cfg(feature = "logging")]
+            log::debug!("a write to protected memory at {address:#x}");
+            self.pending |= 1 << 7;
+            return;
+        }
+        match self.place(address) {
+            Place::Ram(offset) => self.ram[offset] = value,
+            Place::Flash(offset) => self.flash.write(offset, value),
+            Place::Ports1(port) => {
+                self.ports.write1(port, value);
+                match port {
+                    SLEEP => self.asleep = true,
+                    timers::COUNTER => self.timers.counter = value,
+                    ON_KEY => self.pending &= !(1 << 6),
+                    COLUMNS => self.pending &= !(1 << 2),
+                    _ => {}
+                }
+            }
+            Place::Ports2(port) => self.ports.write2(port, value),
+            Place::Ports3(port) => self.ports.write3(port, value, self.now),
+            Place::Nothing => {}
+        }
+    }
+
+    /// Runs the devices up to a machine time.
+    pub fn advance(&mut self, now: u64) {
+        while self.next_tick() <= now {
+            self.now = self.next_tick();
+            self.tick();
+        }
+        self.now = self.now.max(now);
+    }
+
+    fn next_tick(&self) -> u64 {
+        (self.now / TICK + 1) * TICK
+    }
+
+    fn tick(&mut self) {
+        self.pending |= self
+            .timers
+            .tick(self.now / TICK, &mut self.ports, self.model);
+        let mut keys = self.keyboard.advance(self.now);
+        if !self.ports.interrupts_allowed() {
+            keys &= !(1 << 2);
+        }
+        self.pending |= keys;
+    }
+
+    /// Sleeps from now until `end`, or until an interrupt wakes the CPU.
+    pub fn sleep_until(&mut self, end: u64) {
+        loop {
+            // Bit n enables level n + 1. ON and a protected write always wake.
+            let enabled = self.ports.io1[SLEEP] << 1 | 0xC0;
+            if self.pending & enabled != 0 {
+                self.asleep = false;
+                return;
+            }
+            if self.now >= end {
+                return;
+            }
+            let start = self.now;
+            self.advance(end.min(self.next_tick()));
+            self.slept += self.now - start;
+        }
+    }
+}
+
+impl M68kBus for Machine {
+    fn read(&mut self, access: Access) -> Result<Reply, BusFault> {
+        self.advance(access.clock + self.slept);
+        let address = access.address;
+        let data = match access.lanes {
+            Lanes::Word => self.word(address),
+            Lanes::Upper => u16::from(self.byte(address)) << 8,
+            Lanes::Lower => self.byte(address + 1).into(),
+        };
+        Ok(Reply { data, wait: 0 })
+    }
+
+    fn write(&mut self, access: Access, data: u16) -> Result<Wait, BusFault> {
+        self.advance(access.clock + self.slept);
+        let [upper, lower] = data.to_be_bytes();
+        if access.lanes != Lanes::Lower {
+            self.write(access.address, upper);
+        }
+        if access.lanes != Lanes::Upper {
+            self.write(access.address + 1, lower);
+        }
+        Ok(Wait(0))
+    }
+
+    fn interrupt_level(&mut self, clock: u64) -> u8 {
+        self.advance(clock + self.slept);
+        self.pending.checked_ilog2().unwrap_or(0) as u8
+    }
+
+    fn acknowledge_interrupt(&mut self, level: u8, _clock: u64) -> (Acknowledge, Wait) {
+        self.pending &= !(1 << (level & 7));
+        (Acknowledge::Autovector, Wait(0))
+    }
+}

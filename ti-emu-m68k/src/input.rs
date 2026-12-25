@@ -21,16 +21,6 @@ impl KeyboardScan {
     pub const fn rows(&self) -> [u8; KEYBOARD_ROWS] {
         self.rows
     }
-
-    /// Returns one matrix row bitmask when row index is valid.
-    #[must_use]
-    pub const fn row(&self, row: usize) -> Option<u8> {
-        if row < KEYBOARD_ROWS {
-            Some(self.rows[row])
-        } else {
-            None
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

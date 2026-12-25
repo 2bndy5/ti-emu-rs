@@ -10,6 +10,7 @@
 mod display;
 mod error;
 mod input;
+mod machine;
 mod model;
 mod rom;
 

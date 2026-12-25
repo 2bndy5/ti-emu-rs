@@ -16,20 +16,23 @@ web, terminal, or game-engine frontend without changing emulator internals.
 
 ## Current status
 
-These systems start and calculate:
+| Model | `CalculatorModel` | Status | Starts and calculates with |
+|---|---|---|---|
+| TI-89 (hardware 2) | `Ti89` | Supported | TI's OS 2.09 (by hand), PedroM 0.81 and 0.83 |
+| TI-89 Titanium | `Ti89Ti` | Supported | TI's OS, PedroM 0.81 |
+| TI-92 (the original, with 1 MB of ROM) | `Ti92` | Supported | TI's OS of November 1995 |
+| TI-92 Plus (hardware 2) | `Ti92Plus` | Experimental | PedroM 0.81 |
+| Voyage 200 | `TiV200` | Experimental | PedroM 0.81 |
+| TI-92 II | | Not supported | |
+| TI-89 and TI-92 Plus with hardware 1 | | Not supported | |
 
-| Model | `CalculatorModel` | Tested with |
-|---|---|---|
-| TI-89 (hardware 2) | `Ti89` | PedroM 0.81 and 0.83 |
-| TI-89 Titanium | `Ti89Ti` | PedroM 0.81, TI's OS |
-| TI-92 Plus (hardware 2) | `Ti92Plus` | PedroM 0.81 |
-| Voyage 200 | `TiV200` | PedroM 0.81 |
-| TI-92 (the original, with 1 MB of ROM) | `Ti92` | TI's OS of November 1995 |
+"Supported" means that TI's own system was tried. "Experimental" means that no
+copy of TI's system was there to try, and only the free PedroM is tested. If you
+have one, the [ignored test](#tests) for the Voyage 200 tells you whether it works.
 
 The CPU, flash, timers, keyboard, screen, sleep, the Titanium's clock and saved
 states are there. Not there yet:
 
-- the TI-92 II, and the TI-89 and TI-92 Plus with hardware 1
 - the link port, which always seems to have no cable
 - shades of gray, which programs make by switching between pictures
 - protection of the flash against writes, and the limits on running programs
@@ -38,9 +41,6 @@ states are there. Not there yet:
 
 What a program or an app can notice:
 
-- TI's own systems are tested on the TI-89 Titanium and the original TI-92, and
-  the TI-89's was tried by hand. There was no system from TI to try on the
-  TI-92 Plus and Voyage 200.
 - Memory and screen never make the CPU wait, so programs that depend on exact
   timing can run a little too fast.
 - Two ways to switch the screen off are ignored: bit 0 of `$600015`, and bit 4 of

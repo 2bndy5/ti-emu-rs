@@ -1,8 +1,8 @@
-[package]
-name = "ti-emu-rs"
-version = "0.1.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-description = "Frontend-agnostic TI graphing calculator emulator backend"
+[workspace]
+members = ["examples/*", "ti-emu-m68k"]
+default-members = ["ti-emu-m68k"]
+resolver = "2"
 
-[dependencies]
+[workspace.dependencies]
+log = "0.4"
+thiserror = "2"

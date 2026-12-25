@@ -1,0 +1,12 @@
+[package]
+name = "egui-app"
+version = "0.1.0"
+edition = "2024"
+description = "A window with a calculator that ti-emu-m68k emulates"
+publish = false
+
+[dependencies]
+eframe = "0.34.1"
+egui = "0.34.1"
+ti-emu-m68k = { path = "../../ti-emu-m68k", features = ["logging"] }
+log = { workspace = true }

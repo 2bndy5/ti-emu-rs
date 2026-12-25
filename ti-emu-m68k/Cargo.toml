@@ -1,0 +1,21 @@
+[package]
+name = "ti-emu-m68k"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "An emulator of TI graphing calculators with a Motorola 68000, for any frontend"
+repository = "https://github.com/2bndy5/ti-emu-rs"
+keywords = ["calculator", "emulator", "m68k", "ti-89", "ti-92"]
+categories = ["emulators"]
+include = ["/src", "/CHANGELOG.md", "/README.md"]
+
+[dependencies]
+bitflags = "2.11"
+log = { workspace = true, optional = true }
+m68k-emu = "0.1.0"
+thiserror = { workspace = true }
+
+[features]
+default = []
+# optional logging support, for ease of developing frontends
+logging = ["dep:log"]

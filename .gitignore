@@ -1,1 +1,15 @@
-/target
+target/
+
+# generated coverage info
+lcov.info
+
+# do not check in ROM dumps
+*.89u
+*.9xu
+*.v2u
+*.rom
+*.tib
+*.img
+# PedroM is free software
+!examples/PedroM-89.89u
+!ti-emu-m68k/tests/roms/*.tib

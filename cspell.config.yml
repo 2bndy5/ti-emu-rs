@@ -1,0 +1,31 @@
+version: "0.2"
+words:
+  - autovector
+  - autovectored
+  - binstall
+  - bitfield
+  - bitfields
+  - bitflag
+  - bitflags
+  - bndy
+  - clippy
+  - Deque
+  - egui
+  - elif
+  - endfor
+  - frontends
+  - longword
+  - nurfile
+  - pedrom
+  - Pelissier
+  - println
+  - RUSTFLAGS
+  - rustup
+  - striptags
+  - thiserror
+  - tiemu
+  - Tifl
+ignorePaths:
+  - examples/egui-app
+  - ti-emu-m68k/tests/roms
+  - ti-emu-m68k/tests/screens

@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 /// A key stays down and up for at least this long, which is 60 ms. A system
 /// can miss a shorter press: PedroM looks at the keys only every 52 ms while it
 /// waits for one.
-pub(crate) const KEY_CLOCKS: u64 = super::CLOCKS_PER_SECOND / 100 * 6;
+pub(crate) const fn key_clocks(model: CalculatorModel) -> u64 {
+    model.clocks_per_second() / 100 * 6
+}
 
 /// While this many changes wait, no new press is accepted.
 const FULL: usize = 1_024;
@@ -79,7 +81,7 @@ impl Keyboard {
             if now < *settled_at {
                 break;
             }
-            *settled_at = now + KEY_CLOCKS;
+            *settled_at = now + key_clocks(self.model);
             self.queue.pop_front();
             let key = KeyMask::from_bits_retain(1 << key);
             self.down.set(key, is_down);
@@ -163,9 +165,11 @@ impl Saved for Keyboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, KEY_CLOCKS, Keyboard, LONGEST_QUEUE};
+    use super::{Change, Keyboard, LONGEST_QUEUE, key_clocks};
     use crate::state::{Reader, Saved};
     use crate::{CalculatorModel, KeyMask};
+
+    const KEY_CLOCKS: u64 = key_clocks(CalculatorModel::Ti89);
 
     /// Every row hidden but this one.
     const fn row(row: u16) -> u16 {

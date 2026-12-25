@@ -3,7 +3,7 @@
 //! A saved state is a tag, a version, the model, the CPU, the devices and a
 //! checksum. Its parts have fixed sizes, apart from the keys that wait.
 
-use crate::machine::{Machine, TICK};
+use crate::machine::Machine;
 use crate::{Calculator, CalculatorModel, Error};
 use m68k_emu::{CpuState, M68kDebugger, SNAPSHOT_LENGTH};
 
@@ -134,7 +134,7 @@ impl<D: M68kDebugger> Calculator<D> {
         let cpu = CpuState::from_bytes(&reader.array::<SNAPSHOT_LENGTH>()?).map_err(|_| DAMAGED)?;
         ensure(cpu.clock <= LAST_CLOCK)?;
         // No instruction takes longer than a tick.
-        let overshoot = reader.u64(TICK)?;
+        let overshoot = reader.u64(model.spec().tick)?;
         let mut machine = Machine::new(model, vec![0; model.spec().flash_size]);
         machine.load(&mut reader)?;
         ensure(reader.rest.is_empty())?;

@@ -27,6 +27,12 @@ pub(crate) struct ModelSpec {
     pub hardware_id: u32,
     /// The hardware version.
     pub gate_array: u32,
+    /// The size of the RAM in bytes, a power of two.
+    pub ram_size: usize,
+    /// The clocks between two ticks of the hardware.
+    pub tick: u64,
+    /// The speed of the CPU.
+    pub clocks_per_second: u64,
 }
 
 impl CalculatorModel {
@@ -43,6 +49,15 @@ impl CalculatorModel {
         DisplayGeometry { width, height }
     }
 
+    /// How many clocks of the CPU there are in a second.
+    ///
+    /// [`Calculator::run`](crate::Calculator::run) takes clocks, so apps need
+    /// this to keep time.
+    #[must_use]
+    pub const fn clocks_per_second(self) -> u64 {
+        self.spec().clocks_per_second
+    }
+
     pub(crate) const fn spec(self) -> ModelSpec {
         const MB: usize = 1 << 20;
         let (flash_base, flash_size, flash_maker, hardware_id, gate_array) = match self {
@@ -57,6 +72,9 @@ impl CalculatorModel {
             flash_maker,
             hardware_id,
             gate_array,
+            ram_size: 0x4_0000,
+            tick: 732,
+            clocks_per_second: 12_000_000,
         }
     }
 }
@@ -99,5 +117,14 @@ mod tests {
                 (0x20_0000, 4, 0xB0, 8, 2, 240, 128),
             ]
         );
+    }
+
+    #[test]
+    fn every_model_knows_its_speed_and_memory() {
+        for model in CalculatorModel::ALL {
+            let spec = model.spec();
+            assert_eq!(model.clocks_per_second(), 12_000_000, "{model}");
+            assert_eq!((spec.ram_size, spec.tick), (0x4_0000, 732), "{model}");
+        }
     }
 }

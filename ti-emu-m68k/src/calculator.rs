@@ -129,7 +129,8 @@ impl<D: M68kDebugger> Calculator<D> {
         self.cpu.bus.model
     }
 
-    /// Runs for a time in clocks. There are 12,000,000 in a second.
+    /// Runs for a time in clocks. A second has
+    /// [`clocks_per_second`](CalculatorModel::clocks_per_second).
     ///
     /// Returns how many it ran. The last instruction can end a little late, and
     /// the next call makes up for that. A calculator that sleeps also uses up
@@ -150,7 +151,7 @@ impl<D: M68kDebugger> Calculator<D> {
     /// took.
     pub fn step(&mut self) -> u64 {
         let start = self.clock();
-        self.advance_to(start + crate::machine::TICK);
+        self.advance_to(start + self.model().spec().tick);
         self.finish_run();
         self.clock() - start
     }
@@ -253,7 +254,7 @@ mod tests {
     use crate::{Error, KeyMask, RomImage};
     use m68k_emu::{RunState, StatusRegister};
 
-    const SECOND: u64 = 12_000_000;
+    const SECOND: u64 = Ti89.clocks_per_second();
     const CODE: u32 = 0x1000;
     /// An endless loop, where every exception leads.
     const LOOP: u32 = 0x0F00;

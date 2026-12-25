@@ -1,8 +1,7 @@
 //! The memory-mapped ports, apart from those of the timer and the keyboard.
 
-use super::CLOCKS_PER_SECOND;
-use crate::Error;
 use crate::state::{LAST_CLOCK, Reader, Saved};
+use crate::{CalculatorModel, Error};
 
 /// What a port or address reads that holds nothing.
 pub(crate) const NOTHING: u8 = 0x14;
@@ -16,6 +15,7 @@ const LOAD: usize = 0x40;
 const TIME_16THS: usize = 0x45;
 const TIME: usize = 0x46;
 const CLOCK_CONTROL: usize = 0x5F;
+const CLOCKS_PER_SECOND: u64 = CalculatorModel::Ti89Ti.clocks_per_second();
 
 /// The port bytes and the Titanium's clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,8 +180,7 @@ impl Saved for Ports {
 
 #[cfg(test)]
 mod tests {
-    use super::Ports;
-    use crate::machine::CLOCKS_PER_SECOND;
+    use super::{CLOCKS_PER_SECOND, Ports};
 
     fn clock(ports: &Ports, now: u64) -> (u32, u8) {
         let seconds = [0x46, 0x47, 0x48, 0x49].map(|port| ports.read3(port, now));

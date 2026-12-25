@@ -14,12 +14,6 @@ use m68k_emu::{Access, Acknowledge, BusFault, Lanes, M68kBus, Reply, Wait};
 use ports::{NOTHING, Ports};
 use timers::Timers;
 
-/// The clocks between two ticks of the hardware.
-pub(crate) const TICK: u64 = 732;
-/// The speed of the CPU.
-pub(crate) const CLOCKS_PER_SECOND: u64 = 12_000_000;
-
-const RAM_SIZE: usize = 0x4_0000;
 /// Memory below this address can be protected.
 const PROTECTED_END: u32 = 0x120;
 /// The ports of the first block that have an effect outside of [`Ports`].
@@ -65,7 +59,7 @@ impl Machine {
     pub fn new(model: CalculatorModel, flash: Vec<u8>) -> Self {
         Self {
             model,
-            ram: vec![0; RAM_SIZE],
+            ram: vec![0; model.spec().ram_size],
             flash: Flash::new(flash, model.spec().flash_maker),
             ports: Ports::new(),
             timers: Timers::default(),
@@ -80,6 +74,7 @@ impl Machine {
     fn place(&self, address: u32) -> Place {
         let address = address & 0xFF_FFFF;
         let offset = address as usize;
+        let ram_size = self.model.spec().ram_size;
         let is_titanium = self.model == CalculatorModel::Ti89Ti;
         match address {
             0x60_0000..=0x6F_FFFF => return Place::Ports1(offset % 32),
@@ -89,7 +84,7 @@ impl Machine {
         }
         let (has_ram, has_flash) = if is_titanium {
             (
-                address < 0x60_0000 && offset % 0x20_0000 < RAM_SIZE,
+                address < 0x60_0000 && offset % 0x20_0000 < ram_size,
                 (0x80_0000..0xC0_0000).contains(&address),
             )
         } else {
@@ -99,7 +94,7 @@ impl Machine {
             )
         };
         if has_ram {
-            Place::Ram(offset % RAM_SIZE)
+            Place::Ram(offset % ram_size)
         } else if has_flash {
             // A smaller flash is there twice.
             let base = self.model.spec().flash_base;
@@ -178,13 +173,13 @@ impl Machine {
     }
 
     fn next_tick(&self) -> u64 {
-        (self.now / TICK + 1) * TICK
+        let tick = self.model.spec().tick;
+        (self.now / tick + 1) * tick
     }
 
     fn tick(&mut self) {
-        self.pending |= self
-            .timers
-            .tick(self.now / TICK, &mut self.ports, self.model);
+        let number = self.now / self.model.spec().tick;
+        self.pending |= self.timers.tick(number, &mut self.ports, self.model);
         let mut keys = self.keyboard.advance(self.now);
         if !self.ports.interrupts_allowed() {
             keys &= !(1 << 2);
@@ -223,7 +218,7 @@ impl Saved for Machine {
     }
 
     fn load(&mut self, from: &mut Reader<'_>) -> Result<(), Error> {
-        self.ram = from.bytes(RAM_SIZE)?.to_vec();
+        self.ram = from.bytes(self.model.spec().ram_size)?.to_vec();
         self.flash.load(from)?;
         self.ports.load(from)?;
         self.keyboard.load(from)?;

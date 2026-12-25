@@ -31,4 +31,4 @@
   Any changes to snapshot implementation shall be considered a
   milestone towards snapshot version 1 (stability).
   We will not be concerned with migrating from older iterations of
-  snapshot implementations until this project is deployed.
+  snapshot implementations until the ti-emu-m68k crate hits v1.0.

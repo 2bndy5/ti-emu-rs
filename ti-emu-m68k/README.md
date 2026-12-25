@@ -61,7 +61,7 @@ What to know about files:
   PC in front. Fill a smaller one of your own with `$FF`.
 - A saved state includes the CPU's speed, and the keys that were down. After
   loading one, set the speed that the user wants and release those keys.
-- Saved states can stop loading after an update, until the first release.
+- Until version 1.0, an update can make older saved states stop loading.
 - Only load states that you trust. A damaged one is refused, but one that was
   changed on purpose can hold a key down until a reset.
 

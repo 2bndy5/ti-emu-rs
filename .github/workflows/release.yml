@@ -60,6 +60,10 @@ jobs:
         uses: cargo-bins/cargo-binstall@7798e8ee46eeeed4ee36147331e6e758adb40222 # v1.31.0
       - name: Install release-plz
         run: cargo binstall --no-confirm "release-plz@$RELEASE_PLZ_VERSION"
+      # Before the first release, release-plz visits all commits. The oldest ones have a file whose line endings do not
+      # match .gitattributes, so git would see a change and stop. This can go once ti-emu-m68k 0.1.0 is published.
+      - name: Keep line endings as they are
+        run: echo "* -text" > .git/info/attributes
       - name: Open or renew the pull request
         env:
           GIT_TOKEN: ${{ github.token }}

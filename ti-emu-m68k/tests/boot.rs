@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{CALCULATION, assert_screen, path, pedrom, picture, seconds, type_keys};
+use common::{CALCULATION, assert_screen, checksum, path, pedrom, picture, seconds, type_keys};
 use ti_emu_m68k::m68k_emu::RunState;
 use ti_emu_m68k::{Calculator, CalculatorModel, KeyMask, RomImage};
 
@@ -42,12 +42,8 @@ fn the_newer_pedrom_calculates_too() {
     calculates(Calculator::new(rom).unwrap(), "pedrom-0.83");
 }
 
-/// FNV-1a. TI's screens are not ours to publish, so only this is stored.
-fn checksum(text: &str) -> u64 {
-    text.bytes().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
-    })
-}
+/// TI's screens are not ours to publish, so only this is stored.
+const TITANIUM_182: u64 = 0xEA5F_3F0C_6407_74DE;
 
 #[test]
 #[ignore = "needs TI's OS, which cannot be in the repository"]
@@ -64,8 +60,8 @@ fn ti_os_calculates_on_the_titanium() {
     let file = path("../target/ti-os-titanium.txt");
     std::fs::write(&file, &screen).unwrap();
     assert_eq!(
-        checksum(&screen),
-        0xEA5F_3F0C_6407_74DE,
+        checksum(screen.as_bytes()),
+        TITANIUM_182,
         "see {}",
         file.display()
     );

@@ -89,6 +89,9 @@ impl RomImage {
             }
             return Self::from_ti92_dump(bytes);
         };
+        if !is_dump && is_cut(bytes) {
+            return Err(Error::DamagedRom);
+        }
         let model = match fits {
             // The Voyage 200 has its flash at the same address.
             CalculatorModel::Ti89 if is_dump => model_of_dump(bytes)
@@ -280,6 +283,13 @@ fn start_of(system: &[u8]) -> Option<Start> {
     })
 }
 
+/// Whether a system is shorter than its first field, `800F`, says.
+fn is_cut(system: &[u8]) -> bool {
+    const HEADER: usize = 6;
+    system.starts_with(&[0x80, 0x0F])
+        && long(system, 2).is_some_and(|size| system.len() - HEADER < size as usize)
+}
+
 fn long(bytes: &[u8], at: usize) -> Option<u32> {
     let bytes = bytes.get(at..)?.get(..4)?;
     Some(u32::from_be_bytes(bytes.try_into().ok()?))
@@ -319,6 +329,16 @@ mod tests {
     const PEDROM_TITANIUM: &[u8] = include_bytes!("../tests/roms/pedrom89ti.tib");
     const PEDROM_92_PLUS: &[u8] = include_bytes!("../tests/roms/pedrom9x.tib");
     const PEDROM_V200: &[u8] = include_bytes!("../tests/roms/pedromv2.tib");
+
+    #[test]
+    fn a_bare_system_that_was_cut_is_damaged() {
+        for length in [0x100, 0x200, 50_000, 97_455] {
+            let cut = RomImage::from_bytes(&PEDROM_89_RAW[..length]);
+            assert_eq!(cut, Err(Error::DamagedRom), "{length}");
+        }
+        // Only the signature is missing, which nobody checks here.
+        assert!(RomImage::from_bytes(&PEDROM_89_RAW[..97_456]).is_ok());
+    }
 
     fn record(name: &str, device: u8, data: &[u8]) -> Vec<u8> {
         let mut record = vec![0; DATA];

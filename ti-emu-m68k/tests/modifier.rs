@@ -88,6 +88,46 @@ fn wide_models_show_no_modifier() {
     assert_eq!(calc.modifier(), None);
 }
 
+#[test]
+fn pedrom_never_shows_that_it_works() {
+    let mut calc = pedrom(CalculatorModel::Ti89);
+    assert!(!calc.is_busy());
+    seconds(&mut calc, 5.0);
+    assert!(!calc.is_busy());
+}
+
+/// Lets it count for a while.
+fn check_busy(calc: &mut Calculator) {
+    let keys = [
+        KeyMask::CLEAR,
+        KeyMask::D9,
+        KeyMask::D9,
+        KeyMask::D9,
+        KeyMask::D9,
+        KeyMask::POWER,
+        KeyMask::D9,
+        KeyMask::D9,
+        KeyMask::D9,
+        KeyMask::ENTER,
+    ];
+    for key in keys {
+        calc.press(key);
+        seconds(calc, 0.1);
+        calc.release(key);
+        seconds(calc, 0.1);
+        if key != KeyMask::ENTER {
+            seconds(calc, 0.3);
+            assert!(!calc.is_busy());
+        }
+    }
+    let mut was_busy = false;
+    for _ in 0..300 {
+        was_busy |= calc.is_busy();
+        seconds(calc, 0.1);
+    }
+    assert!(was_busy && !calc.is_busy());
+}
+
 fn check_ti(rom: RomImage, model: CalculatorModel) {
     let mut calc = Calculator::with_model(rom.clone(), model).unwrap();
     seconds(&mut calc, 40.0);
@@ -101,6 +141,7 @@ fn check_ti(rom: RomImage, model: CalculatorModel) {
         seconds(&mut calc, 1.0);
     }
     check(&calc, model, &rom);
+    check_busy(&mut calc);
 }
 
 #[test]

@@ -171,26 +171,46 @@ const SYSTEMS: [Marks; 2] = [
     },
 ];
 
-/// Finds the mark of a modifier. Only the TI-89's systems are known.
-pub(crate) fn modifier(screen: &DisplayBuffer) -> Option<Modifier> {
-    if screen.geometry().width != 160 {
-        return None;
-    }
-    let top = screen.geometry().height.checked_sub(ROWS)?;
-    SYSTEMS.iter().find_map(|marks| {
-        let looks_like = |picture: &[&str; ROWS]| {
-            picture.iter().enumerate().all(|(row, line)| {
-                (0..marks.width).all(|column| {
-                    let is_dark = screen
-                        .get_pixel(marks.left + column, top + row)
-                        .is_some_and(|pixel| pixel != 0);
-                    is_dark == (line.as_bytes().get(column) == Some(&b'#'))
-                })
+/// Where TI's systems say that they work, and how that looks.
+const BUSY_LEFT: usize = 139;
+const BUSY_WIDTH: usize = 21;
+const BUSY: [&str; ROWS] = [
+    "#####################",
+    "###  ## # ##  # # ###",
+    "### # # # # ### # ###",
+    "###  ## # ## ### ####",
+    "### # # # ### ## ####",
+    "###  ##   #  ### ####",
+];
+
+/// Whether the status line shows this there. Only the TI-89's systems are known.
+fn shows(screen: &DisplayBuffer, left: usize, width: usize, picture: &[&str; ROWS]) -> bool {
+    let geometry = screen.geometry();
+    let Some(top) = geometry.height.checked_sub(ROWS) else {
+        return false;
+    };
+    geometry.width == 160
+        && picture.iter().enumerate().all(|(row, line)| {
+            (0..width).all(|column| {
+                let is_dark = screen
+                    .get_pixel(left + column, top + row)
+                    .is_some_and(|pixel| pixel != 0);
+                is_dark == (line.as_bytes().get(column) == Some(&b'#'))
             })
-        };
+        })
+}
+
+/// Finds the mark of a modifier.
+pub(crate) fn modifier(screen: &DisplayBuffer) -> Option<Modifier> {
+    SYSTEMS.iter().find_map(|marks| {
         let mut pictures = marks.pictures.iter();
         pictures
-            .find(|(_, picture)| looks_like(picture))
+            .find(|(_, picture)| shows(screen, marks.left, marks.width, picture))
             .map(|&(modifier, _)| modifier)
     })
+}
+
+/// Whether the system says that it works.
+pub(crate) fn is_busy(screen: &DisplayBuffer) -> bool {
+    shows(screen, BUSY_LEFT, BUSY_WIDTH, &BUSY)
 }

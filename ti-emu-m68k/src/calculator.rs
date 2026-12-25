@@ -206,6 +206,16 @@ impl<D: M68kDebugger> Calculator<D> {
         status::modifier(&self.display)
     }
 
+    /// Whether TI's system shows on its status line that it works, and so does
+    /// not take more than one key.
+    ///
+    /// `false` also if that is not known, as for [`modifier`](Self::modifier).
+    /// PedroM never shows it.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        status::is_busy(&self.display)
+    }
+
     /// Presses keys. They stay down until [`release`](Self::release).
     ///
     /// Keys wait until the calculator has seen the ones before, about 16 in a

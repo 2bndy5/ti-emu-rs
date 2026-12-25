@@ -52,7 +52,8 @@ What a program or an app can notice:
   `KeyMask::ENTER` is one of them, and the others cannot be pressed.
 
 `Calculator::modifier` knows the marks of TI's systems and of PedroM on both
-TI-89 models only.
+TI-89 models only. `Calculator::is_busy` knows TI's systems there, since PedroM
+does not show that it works.
 
 What to know about files:
 

@@ -641,6 +641,21 @@ mod tests {
     }
 
     #[test]
+    fn choosing_the_same_speed_again_changes_nothing() {
+        let (mut once, mut often) = (counter(), counter());
+        for calc in [&mut once, &mut often] {
+            calc.set_clock_speed(1_000_000_000);
+        }
+        for _ in 0..2_000 {
+            once.step();
+            often.set_clock_speed(1_000_000_000);
+            often.step();
+        }
+        assert!(once.clock() > 100);
+        assert_eq!(often.clock(), once.clock());
+    }
+
+    #[test]
     fn the_way_a_run_is_divided_does_not_matter_at_any_speed() {
         for speed in [7_654_321, 100_000_000] {
             let (mut long, mut short) = (counter(), counter());

@@ -68,8 +68,12 @@ pub(crate) struct Machine {
     pub speed: Speed,
     /// Whether that is the speed of the real calculator, for a quick answer.
     has_real_speed: bool,
-    /// The machine time up to which the devices have run.
+    /// The machine time up to which the devices have run. While the CPU runs, it
+    /// can be behind by less than a tick.
     pub now: u64,
+    /// The CPU's clock at the next tick, or 0 if that is to be worked out. The
+    /// CPU uses the bus all the time, and this is quicker to check than the time.
+    due: u64,
 }
 
 /// What an address leads to, and where in it.
@@ -98,6 +102,7 @@ impl Machine {
             speed: Speed::new(model.clocks_per_second()),
             has_real_speed: true,
             now: 0,
+            due: 0,
         }
     }
 
@@ -126,11 +131,27 @@ impl Machine {
         }
     }
 
+    /// The first clock of the CPU at which it is this machine time or later.
+    fn cpu_clock_at(&self, time: u64) -> u64 {
+        let left = time.saturating_sub(self.speed.time.saturating_add(self.slept));
+        let clocks = (u128::from(left) * u128::from(self.speed.clocks_per_second))
+            .div_ceil(self.model.clocks_per_second().into());
+        let clocks = u64::try_from(clocks).unwrap_or(u64::MAX);
+        self.speed.since.saturating_add(clocks)
+    }
+
     /// Changes the CPU's speed from this clock of the CPU on.
     pub fn set_speed(&mut self, clocks_per_second: u64, cpu_clock: u64) {
         let limits = Speed::LIMITS;
+        let clocks_per_second = clocks_per_second.clamp(*limits.start(), *limits.end());
+        // A change drops the part of a clock that has passed. Without this, time
+        // would stop if an app chose the same speed before every instruction.
+        if clocks_per_second == self.speed.clocks_per_second {
+            return;
+        }
+        self.due = 0;
         self.speed = Speed {
-            clocks_per_second: clocks_per_second.clamp(*limits.start(), *limits.end()),
+            clocks_per_second,
             since: cpu_clock,
             time: self.time(cpu_clock) - self.slept,
         };
@@ -241,8 +262,26 @@ impl Machine {
         }
     }
 
+    /// Runs the ticks that are due at this clock of the CPU.
+    fn catch_up(&mut self, cpu_clock: u64) {
+        if cpu_clock >= self.due {
+            self.advance(self.time(cpu_clock));
+            self.due = self.cpu_clock_at(self.next_tick());
+        }
+    }
+
+    /// Brings the devices to the time of this access, as far as it can tell.
+    fn prepare(&mut self, access: Access) {
+        self.catch_up(access.clock);
+        if access.address >> 16 & 0xFF == 0x71 {
+            // The Titanium's clock shows more than the ticks.
+            self.advance(self.time(access.clock));
+        }
+    }
+
     /// Runs the devices up to a machine time.
     pub fn advance(&mut self, now: u64) {
+        self.due = 0;
         while self.next_tick() <= now {
             self.now = self.next_tick();
             self.tick();
@@ -320,7 +359,7 @@ impl Saved for Machine {
 
 impl M68kBus for Machine {
     fn read(&mut self, access: Access) -> Result<Reply, BusFault> {
-        self.advance(self.time(access.clock));
+        self.prepare(access);
         let address = access.address;
         let data = match access.lanes {
             Lanes::Word => self.word(address),
@@ -331,7 +370,7 @@ impl M68kBus for Machine {
     }
 
     fn write(&mut self, access: Access, data: u16) -> Result<Wait, BusFault> {
-        self.advance(self.time(access.clock));
+        self.prepare(access);
         let [upper, lower] = data.to_be_bytes();
         if access.lanes != Lanes::Lower {
             self.write(access.address, upper);
@@ -343,7 +382,7 @@ impl M68kBus for Machine {
     }
 
     fn interrupt_level(&mut self, clock: u64) -> u8 {
-        self.advance(self.time(clock));
+        self.catch_up(clock);
         self.pending.checked_ilog2().unwrap_or(0) as u8
     }
 

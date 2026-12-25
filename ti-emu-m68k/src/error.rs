@@ -1,50 +1,45 @@
-use m68k_emu::{M68kBusError, M68kError};
+use crate::CalculatorModel;
 
-/// Backend-level error cases shared by all calculator models.
+/// Why a ROM or a saved state cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BackendError {
-    /// The requested model is not supported by the selected backend.
-    #[error("invalid model for selected backend")]
-    InvalidModel,
+#[non_exhaustive]
+pub enum Error {
+    /// The file cannot be read.
+    #[error("the file cannot be read: {0}")]
+    Io(String),
 
-    /// The input payload is malformed or unsupported.
-    #[error("invalid input payload")]
-    InvalidInput,
+    /// The file is something else than a calculator's system.
+    #[error("this is not a calculator ROM")]
+    NotARom,
 
-    /// ROM image exceeds backend capacity.
-    #[error("rom too large: provided {provided} bytes, capacity {capacity} bytes")]
+    /// The file is a calculator's system, but a part of it is missing or wrong.
+    #[error("this ROM is damaged or incomplete")]
+    DamagedRom,
+
+    /// The system does not fit into the calculator's memory.
+    #[error("the ROM has {size} bytes, but there is room for {capacity}")]
     RomTooLarge {
-        /// Size of the caller-provided ROM image in bytes.
-        provided: usize,
-        /// Maximum ROM size supported by the backend in bytes.
+        /// The size of the system.
+        size: usize,
+        /// The space there is.
         capacity: usize,
     },
 
-    /// CPU reported no forward progress for a non-zero budget.
-    #[error("cpu execution stalled")]
-    CpuExecutionStalled,
+    /// The ROM does not say which calculator it is for. Choose one with
+    /// `Calculator::with_model`.
+    #[error("the ROM does not say which calculator it is for")]
+    UnknownModel,
 
-    /// Feature is intentionally not implemented.
-    #[error("unsupported feature: {0}")]
-    Unsupported(&'static str),
+    /// The ROM is for another calculator.
+    #[error("this ROM is for the {rom}, not for the {chosen}")]
+    WrongModel {
+        /// The calculator that the ROM is for.
+        rom: CalculatorModel,
+        /// The calculator that was asked for.
+        chosen: CalculatorModel,
+    },
 
-    /// Snapshot data was requested but no cached or on-disk snapshot exists.
-    #[error("snapshot unavailable")]
-    SnapshotUnavailable,
-
-    /// Snapshot bytes were malformed or incompatible.
-    #[error("snapshot format error: {0}")]
-    SnapshotFormat(&'static str),
-
-    /// I/O failure while reading or writing a persisted snapshot.
-    #[error("i/o failure: {0}")]
-    IoFailure(String),
-
-    /// CPU core error propagated from lower level emulation layer.
-    #[error(transparent)]
-    M68kCore(#[from] M68kError),
-
-    /// CPU bus error propagated from memory bus layer.
-    #[error(transparent)]
-    M68kBus(#[from] M68kBusError),
+    /// The saved state is damaged, or from another calculator or version.
+    #[error("this saved state cannot be used: {0}")]
+    InvalidState(&'static str),
 }

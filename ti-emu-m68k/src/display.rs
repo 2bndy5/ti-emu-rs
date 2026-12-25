@@ -8,13 +8,6 @@ pub struct DisplayGeometry {
     pub height: usize,
 }
 
-/// Minimal display invalidation signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DisplayUpdate {
-    /// True when display contents changed since last frame.
-    pub dirty: bool,
-}
-
 /// Byte-per-pixel display buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayBuffer {

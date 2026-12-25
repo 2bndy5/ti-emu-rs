@@ -1,11 +1,11 @@
-use crate::models::CalculatorModel;
+use crate::CalculatorModel;
 
 const KEYBOARD_ROWS: usize = 10;
 const KEYBOARD_COLUMNS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Row-major keyboard matrix snapshot used by backend register emulation.
-pub struct KeyboardScan {
+pub(crate) struct KeyboardScan {
     rows: [u8; KEYBOARD_ROWS],
 }
 
@@ -384,7 +384,7 @@ const TI89_LAYOUT: [MatrixKey; 49] = [
     },
 ];
 
-const TI92_V200_LAYOUT: [MatrixKey; 69] = [
+const LARGE_LAYOUT: [MatrixKey; 69] = [
     MatrixKey {
         key: KeyMask::DOWN,
         row: 0,
@@ -735,81 +735,14 @@ const TI92_V200_LAYOUT: [MatrixKey; 69] = [
 fn layout_for_model(model: CalculatorModel) -> &'static [MatrixKey] {
     match model {
         CalculatorModel::Ti89 | CalculatorModel::Ti89Ti => &TI89_LAYOUT,
-        CalculatorModel::Ti92 | CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => {
-            &TI92_V200_LAYOUT
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Input transport message consumed by emulation backends.
-pub struct InputMessage {
-    /// Keys that transitioned to pressed in this message.
-    pub pressed: KeyMask,
-
-    /// Keys that transitioned to released in this message.
-    pub released: KeyMask,
-
-    /// Keys considered held after applying this message.
-    pub held: KeyMask,
-
-    /// Frontend-provided monotonic sequence for ordering/replay.
-    pub sequence: u64,
-}
-
-impl InputMessage {
-    /// Creates a message from explicit key state deltas.
-    #[must_use]
-    pub const fn new(pressed: KeyMask, released: KeyMask, held: KeyMask, sequence: u64) -> Self {
-        Self {
-            pressed,
-            released,
-            held,
-            sequence,
-        }
-    }
-
-    /// Convenience constructor for key-press events.
-    #[must_use]
-    pub const fn press(keys: KeyMask) -> Self {
-        Self::new(keys, KeyMask::empty(), keys, 0)
-    }
-
-    /// Convenience constructor for key-release events.
-    #[must_use]
-    pub const fn release(keys: KeyMask) -> Self {
-        Self::new(KeyMask::empty(), keys, KeyMask::empty(), 0)
-    }
-
-    /// Convenience constructor for hold-state updates.
-    #[must_use]
-    pub const fn hold(keys: KeyMask) -> Self {
-        Self::new(KeyMask::empty(), KeyMask::empty(), keys, 0)
-    }
-
-    /// Returns a copy of this message with the provided sequence number.
-    #[must_use]
-    pub const fn with_sequence(self, sequence: u64) -> Self {
-        Self { sequence, ..self }
-    }
-
-    /// Computes active keys after applying pressed/released deltas.
-    #[must_use]
-    pub const fn active_keys(self) -> KeyMask {
-        self.held.union(self.pressed).difference(self.released)
-    }
-
-    /// Converts active keys to a matrix scan for the selected model.
-    #[must_use]
-    pub fn keyboard_scan(self, model: CalculatorModel) -> KeyboardScan {
-        self.active_keys().to_keyboard_scan(model)
+        CalculatorModel::Ti92Plus | CalculatorModel::TiV200 => &LARGE_LAYOUT,
     }
 }
 
 impl KeyMask {
     /// Projects this key set into a model-specific keyboard scan matrix.
     #[must_use]
-    pub fn to_keyboard_scan(self, model: CalculatorModel) -> KeyboardScan {
+    pub(crate) fn to_keyboard_scan(self, model: CalculatorModel) -> KeyboardScan {
         let mut rows = [0_u8; KEYBOARD_ROWS];
         let layout = layout_for_model(model);
         let mut index = 0;
@@ -829,19 +762,9 @@ impl KeyMask {
 
 #[cfg(test)]
 mod tests {
-    use crate::models::CalculatorModel;
+    use crate::CalculatorModel;
 
-    use super::{InputMessage, KeyMask};
-
-    #[test]
-    fn press_message_sets_pressed_and_held() {
-        let message = InputMessage::press(KeyMask::ENTER | KeyMask::SHIFT).with_sequence(9);
-
-        assert!(message.pressed.contains(KeyMask::ENTER));
-        assert!(message.held.contains(KeyMask::SHIFT));
-        assert!(message.released.is_empty());
-        assert_eq!(message.sequence, 9);
-    }
+    use super::KeyMask;
 
     #[test]
     fn keyboard_scan_maps_ti89_common_keys() {
@@ -857,7 +780,7 @@ mod tests {
     #[test]
     fn keyboard_scan_maps_ti92_letter_keys() {
         let keys = KeyMask::Q | KeyMask::A | KeyMask::Z;
-        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92);
+        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92Plus);
 
         assert_eq!(scan.row(1), Some(0b0000_0010));
         assert_eq!(scan.row(9), Some(0b0000_1100));
@@ -873,36 +796,17 @@ mod tests {
             | KeyMask::SHIFT
             | KeyMask::DIAMOND
             | KeyMask::SECOND;
-        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92);
+        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92Plus);
 
         assert_eq!(scan.row(0), Some(0xff));
     }
 
     #[test]
     fn keyboard_scan_excludes_on_key_from_matrix_for_ti92_family() {
-        let scan_ti92 = KeyMask::ON.to_keyboard_scan(CalculatorModel::Ti92);
         let scan_ti92_plus = KeyMask::ON.to_keyboard_scan(CalculatorModel::Ti92Plus);
         let scan_v200 = KeyMask::ON.to_keyboard_scan(CalculatorModel::TiV200);
 
-        assert_eq!(scan_ti92.rows(), [0; 10]);
         assert_eq!(scan_ti92_plus.rows(), [0; 10]);
         assert_eq!(scan_v200.rows(), [0; 10]);
-    }
-
-    #[test]
-    fn ti92_plus_uses_same_keyboard_layout_as_ti92() {
-        let keys = KeyMask::Q | KeyMask::W | KeyMask::E | KeyMask::R | KeyMask::T;
-        let ti92 = keys.to_keyboard_scan(CalculatorModel::Ti92);
-        let ti92_plus = keys.to_keyboard_scan(CalculatorModel::Ti92Plus);
-
-        assert_eq!(ti92.rows(), ti92_plus.rows());
-    }
-
-    #[test]
-    fn input_message_scan_uses_active_keys() {
-        let message = InputMessage::new(KeyMask::F2, KeyMask::F1, KeyMask::F1, 0);
-        let scan = message.keyboard_scan(CalculatorModel::Ti89);
-
-        assert_eq!(scan.row(4), Some(0b1000_0000));
     }
 }

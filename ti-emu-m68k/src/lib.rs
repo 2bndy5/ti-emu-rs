@@ -10,19 +10,13 @@
 mod display;
 mod error;
 mod input;
-mod models;
-mod registers;
+mod model;
 mod rom;
 
 pub use m68k_emu;
 
-pub use display::{DisplayBuffer, DisplayGeometry, DisplayUpdate};
-pub use error::BackendError;
-pub use input::{InputMessage, KeyMask, KeyboardScan};
-pub use models::{
-    CalculatorModel, EmulationBackend, EmulationTiming, FrameExecution, LcdRegisters, ModelBackend,
-    ModelSpec,
-    memory_map::{MemoryRegion, TiMemoryMap},
-};
-
+pub use display::{DisplayBuffer, DisplayGeometry};
+pub use error::Error;
+pub use input::KeyMask;
+pub use model::CalculatorModel;
 pub use rom::RomImage;

@@ -22,3 +22,6 @@
 *.json text eol=lf
 nurfile text eol=lf
 *.nu text eol=lf
+*.tib binary
+*.89u binary
+*.bz2 binary

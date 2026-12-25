@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use crate::BackendError;
+use crate::Error;
 
 /// Maximum supported ROM image size across all TI-family models (4 MiB, TI-92/TI-V200).
 const MAX_SUPPORTED_ROM_IMAGE_SIZE: usize = 4 * 1024 * 1024;
@@ -18,10 +18,10 @@ pub struct RomImage {
 
 impl RomImage {
     /// Creates a ROM image after capacity validation.
-    pub fn new(bytes: Vec<u8>) -> Result<Self, BackendError> {
+    pub fn new(bytes: Vec<u8>) -> Result<Self, Error> {
         if bytes.len() > MAX_SUPPORTED_ROM_IMAGE_SIZE {
-            return Err(BackendError::RomTooLarge {
-                provided: bytes.len(),
+            return Err(Error::RomTooLarge {
+                size: bytes.len(),
                 capacity: MAX_SUPPORTED_ROM_IMAGE_SIZE,
             });
         }
@@ -31,18 +31,18 @@ impl RomImage {
 
     /// Reads a ROM image from a file path.
     ///
-    /// Returns [`BackendError::IoFailure`] when the file cannot be read and
-    /// [`BackendError::RomTooLarge`] when it exceeds the maximum supported size.
+    /// Returns [`Error::Io`] when the file cannot be read and
+    /// [`Error::RomTooLarge`] when it exceeds the maximum supported size.
     ///
     /// TI 68k OS update containers (`.89u`, `.9xu`) are auto-detected by
     /// their `**TIFL**` magic and parsed using TiEmu-style record handling,
     /// including optional outer `License` wrappers. Parsed upgrades are then
     /// shaped into a TiEmu-like fake ROM image with payload mapped at 0x12000.
-    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, BackendError> {
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, Error> {
         #[cfg(feature = "logging")]
         log::info!("RomImage: loading from {:?}", path.as_ref());
 
-        let raw = fs::read(path.as_ref()).map_err(|e| BackendError::IoFailure(e.to_string()))?;
+        let raw = fs::read(path.as_ref()).map_err(|e| Error::Io(e.to_string()))?;
         let bytes = extract_rom_payload_if_tifl(raw)?;
         Self::new(bytes)
     }
@@ -66,12 +66,12 @@ impl RomImage {
     }
 }
 
-fn extract_rom_payload_if_tifl(raw: Vec<u8>) -> Result<Vec<u8>, BackendError> {
+fn extract_rom_payload_if_tifl(raw: Vec<u8>) -> Result<Vec<u8>, Error> {
     if !raw.starts_with(TIFL_MAGIC) {
         return Ok(raw);
     }
 
-    let outer = parse_tifl_record(&raw, 0).ok_or(BackendError::InvalidInput)?;
+    let outer = parse_tifl_record(&raw, 0).ok_or(Error::DamagedRom)?;
 
     #[cfg(feature = "logging")]
     log::info!(
@@ -85,7 +85,7 @@ fn extract_rom_payload_if_tifl(raw: Vec<u8>) -> Result<Vec<u8>, BackendError> {
     );
 
     let payload = if outer.name.eq_ignore_ascii_case("license") {
-        let inner = parse_tifl_record(&raw, outer.data_offset).ok_or(BackendError::InvalidInput)?;
+        let inner = parse_tifl_record(&raw, outer.data_offset).ok_or(Error::DamagedRom)?;
 
         #[cfg(feature = "logging")]
         log::info!(
@@ -106,14 +106,14 @@ fn extract_rom_payload_if_tifl(raw: Vec<u8>) -> Result<Vec<u8>, BackendError> {
     shape_tiemu_fake_rom_from_upgrade(payload)
 }
 
-fn shape_tiemu_fake_rom_from_upgrade(payload: &[u8]) -> Result<Vec<u8>, BackendError> {
+fn shape_tiemu_fake_rom_from_upgrade(payload: &[u8]) -> Result<Vec<u8>, Error> {
     let end_offset = TIEMU_UPGRADE_LOAD_OFFSET
         .checked_add(payload.len())
-        .ok_or(BackendError::InvalidInput)?;
+        .ok_or(Error::DamagedRom)?;
 
     if end_offset > TIEMU_FAKE_ROM_SIZE {
-        return Err(BackendError::RomTooLarge {
-            provided: end_offset,
+        return Err(Error::RomTooLarge {
+            size: end_offset,
             capacity: TIEMU_FAKE_ROM_SIZE,
         });
     }
@@ -284,8 +284,8 @@ mod tests {
         let err = RomImage::new(oversized).unwrap_err();
         assert_eq!(
             err,
-            BackendError::RomTooLarge {
-                provided: MAX_SUPPORTED_ROM_IMAGE_SIZE + 1,
+            Error::RomTooLarge {
+                size: MAX_SUPPORTED_ROM_IMAGE_SIZE + 1,
                 capacity: MAX_SUPPORTED_ROM_IMAGE_SIZE,
             }
         );
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn rom_image_from_path_returns_io_failure_for_missing_file() {
         let err = RomImage::from_path("/nonexistent/path/to/rom.bin").unwrap_err();
-        assert!(matches!(err, BackendError::IoFailure(_)));
+        assert!(matches!(err, Error::Io(_)));
     }
 
     #[test]
@@ -432,6 +432,6 @@ mod tests {
         tmp.write_all(&container).unwrap();
 
         let err = RomImage::from_path(tmp.path()).unwrap_err();
-        assert_eq!(err, BackendError::InvalidInput);
+        assert_eq!(err, Error::DamagedRom);
     }
 }

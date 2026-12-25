@@ -1756,7 +1756,6 @@ name = "m68k-emu"
 version = "0.1.0"
 dependencies = [
  "bitfield-struct",
- "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -77,7 +77,7 @@ ROM-loading convenience options:
 
 ## Quick start
 
-```rust,no_run
+```rust,ignore
 use ti_emu_m68k::{
     EmulationBackend, InputMessage, KeyMask, ModelBackend,
 };

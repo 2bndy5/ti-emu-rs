@@ -1,437 +1,394 @@
-use std::{fs, path::Path};
+//! Reads ROM files and turns them into the contents of a calculator's flash.
 
-use crate::Error;
+use crate::{CalculatorModel, Error};
 
-/// Maximum supported ROM image size across all TI-family models (4 MiB, TI-92/TI-V200).
-const MAX_SUPPORTED_ROM_IMAGE_SIZE: usize = 4 * 1024 * 1024;
-const TIEMU_FAKE_ROM_SIZE: usize = 2 * 1024 * 1024;
-const TIFL_MAGIC: &[u8; 8] = b"**TIFL**";
-const TIFL_SIZE_FIELD_OFFSET: usize = 0x4a;
-const TIEMU_UPGRADE_LOAD_OFFSET: usize = 0x12000;
-const TIFL_COMMON_RESET_VECTOR_OFFSET: usize = 0x1f0;
+/// The first bytes of each record in an upgrade file from TI.
+const TAG: &[u8; 8] = b"**TIFL**";
+/// Where a record has the length of its name. The name follows.
+const NAME: usize = 0x10;
+/// Where a record has the kind of calculator.
+const DEVICE: usize = 0x30;
+/// Where a record has the size of its data. Unlike all else, it is little-endian.
+const SIZE: usize = 0x4A;
+/// Where a record's data starts.
+const DATA: usize = 0x4E;
+
+/// Where the system is in the flash. The boot code and certificates are below.
+const SYSTEM: usize = 0x1_2000;
+/// Where a system that is not in a TI file has its start marker, at the latest.
+const RAW_MARKER_END: usize = 0x200;
+const LARGEST_FLASH: usize = 4 << 20;
+
+/// A calculator's operating system, read from a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RomImage {
+    contents: Contents,
+    model: Option<CalculatorModel>,
+    /// The model that the start address fits. The TI-89 and Voyage 200 share one.
+    fits: CalculatorModel,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// ROM image container validated against supported TI-family ROM capacities.
-pub struct RomImage {
-    bytes: Vec<u8>,
+enum Contents {
+    /// The system alone, as in an upgrade.
+    System(Vec<u8>),
+    /// All of a calculator's flash.
+    Dump(Vec<u8>),
+}
+
+/// Where the CPU starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Start {
+    pub stack: u32,
+    pub pc: u32,
 }
 
 impl RomImage {
-    /// Creates a ROM image after capacity validation.
-    pub fn new(bytes: Vec<u8>) -> Result<Self, Error> {
-        if bytes.len() > MAX_SUPPORTED_ROM_IMAGE_SIZE {
-            return Err(Error::RomTooLarge {
-                size: bytes.len(),
-                capacity: MAX_SUPPORTED_ROM_IMAGE_SIZE,
+    /// Reads a ROM: an upgrade from TI (`.89u`, `.9xu`, `.v2u`), a bare system
+    /// (`.tib`) or a full dump.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotARom`], [`Error::DamagedRom`] or [`Error::RomTooLarge`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.starts_with(TAG) {
+            let record = system_record(bytes).ok_or(Error::DamagedRom)?;
+            let start = start_of(record.data).ok_or(Error::DamagedRom)?;
+            let fits = model_at(start.pc).ok_or(Error::DamagedRom)?;
+            let model = match (fits, record.device) {
+                (CalculatorModel::Ti89, 0x98) => Some(fits),
+                (CalculatorModel::Ti89, 0x88) => Some(CalculatorModel::TiV200),
+                (CalculatorModel::Ti89, _) => None,
+                _ => Some(fits),
+            };
+            let contents = Contents::System(record.data.to_vec());
+            return Ok(Self {
+                contents,
+                model,
+                fits,
             });
         }
-
-        Ok(Self { bytes })
+        if bytes.len() > LARGEST_FLASH {
+            return Err(Error::RomTooLarge {
+                size: bytes.len(),
+                capacity: LARGEST_FLASH,
+            });
+        }
+        let is_dump = matches!(bytes.len(), 0x20_0000 | 0x40_0000);
+        let start = if is_dump {
+            find_start(bytes)
+        } else {
+            start_of(&bytes[..bytes.len().min(RAW_MARKER_END)])
+        };
+        let fits = start
+            .and_then(|start| model_at(start.pc))
+            .ok_or(Error::NotARom)?;
+        let model = match fits {
+            CalculatorModel::Ti89 if is_dump => model_of_dump(bytes),
+            CalculatorModel::Ti89 => None,
+            _ => Some(fits),
+        };
+        let contents = if is_dump {
+            Contents::Dump(bytes.to_vec())
+        } else {
+            Contents::System(bytes.to_vec())
+        };
+        Ok(Self {
+            contents,
+            model,
+            fits,
+        })
     }
 
-    /// Reads a ROM image from a file path.
+    /// Reads a ROM from a file, see [`from_bytes`](Self::from_bytes).
     ///
-    /// Returns [`Error::Io`] when the file cannot be read and
-    /// [`Error::RomTooLarge`] when it exceeds the maximum supported size.
+    /// # Errors
     ///
-    /// TI 68k OS update containers (`.89u`, `.9xu`) are auto-detected by
-    /// their `**TIFL**` magic and parsed using TiEmu-style record handling,
-    /// including optional outer `License` wrappers. Parsed upgrades are then
-    /// shaped into a TiEmu-like fake ROM image with payload mapped at 0x12000.
-    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, Error> {
-        #[cfg(feature = "logging")]
-        log::info!("RomImage: loading from {:?}", path.as_ref());
-
-        let raw = fs::read(path.as_ref()).map_err(|e| Error::Io(e.to_string()))?;
-        let bytes = extract_rom_payload_if_tifl(raw)?;
-        Self::new(bytes)
+    /// Also [`Error::Io`], if the file cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_path(path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
+        let bytes = std::fs::read(path).map_err(|error| Error::Io(error.to_string()))?;
+        Self::from_bytes(&bytes)
     }
 
-    /// Returns image size in bytes.
+    /// The calculator that the ROM is for, if the file says so.
+    ///
+    /// A bare system for the TI-89 looks like one for the Voyage 200.
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.bytes.len()
+    pub const fn model(&self) -> Option<CalculatorModel> {
+        self.model
     }
 
-    /// Returns true when this image contains zero bytes.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
-    /// Returns immutable ROM image bytes.
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-fn extract_rom_payload_if_tifl(raw: Vec<u8>) -> Result<Vec<u8>, Error> {
-    if !raw.starts_with(TIFL_MAGIC) {
-        return Ok(raw);
-    }
-
-    let outer = parse_tifl_record(&raw, 0).ok_or(Error::DamagedRom)?;
-
-    #[cfg(feature = "logging")]
-    log::info!(
-        "TIFL: outer record name={:?}, date={:02x}{:02x}{:02x}{:02x}, payload={} bytes",
-        outer.name,
-        outer.date[0],
-        outer.date[1],
-        outer.date[2],
-        outer.date[3],
-        outer.end_offset - outer.data_offset,
-    );
-
-    let payload = if outer.name.eq_ignore_ascii_case("license") {
-        let inner = parse_tifl_record(&raw, outer.data_offset).ok_or(Error::DamagedRom)?;
-
-        #[cfg(feature = "logging")]
-        log::info!(
-            "TIFL: license-wrapped inner record name={:?}, date={:02x}{:02x}{:02x}{:02x}, payload={} bytes",
-            inner.name,
-            inner.date[0],
-            inner.date[1],
-            inner.date[2],
-            inner.date[3],
-            inner.end_offset - inner.data_offset,
-        );
-
-        &raw[inner.data_offset..inner.end_offset]
-    } else {
-        &raw[outer.data_offset..outer.end_offset]
-    };
-
-    shape_tiemu_fake_rom_from_upgrade(payload)
-}
-
-fn shape_tiemu_fake_rom_from_upgrade(payload: &[u8]) -> Result<Vec<u8>, Error> {
-    let end_offset = TIEMU_UPGRADE_LOAD_OFFSET
-        .checked_add(payload.len())
-        .ok_or(Error::DamagedRom)?;
-
-    if end_offset > TIEMU_FAKE_ROM_SIZE {
-        return Err(Error::RomTooLarge {
-            size: end_offset,
-            capacity: TIEMU_FAKE_ROM_SIZE,
+    /// The contents of the model's flash with this system in it.
+    pub(crate) fn flash(&self, chosen: CalculatorModel) -> Result<Vec<u8>, Error> {
+        let known = self.model.unwrap_or(match chosen {
+            CalculatorModel::TiV200 if self.fits == CalculatorModel::Ti89 => chosen,
+            _ => self.fits,
         });
-    }
-
-    #[cfg(feature = "logging")]
-    log::info!(
-        "TIFL: shaping fake ROM: payload={} bytes at offset {:#x}, image size={} bytes",
-        payload.len(),
-        TIEMU_UPGRADE_LOAD_OFFSET,
-        TIEMU_FAKE_ROM_SIZE,
-    );
-
-    let mut rom = vec![0xff; TIEMU_FAKE_ROM_SIZE];
-
-    // Mark fake image as FLASH ROM in the same byte TiEmu inspects.
-    rom[0x65] = 0xf0;
-
-    rom[TIEMU_UPGRADE_LOAD_OFFSET..end_offset].copy_from_slice(payload);
-
-    // Standalone backend compatibility: mirror reset SSP/PC to address 0
-    // so reset can start execution even when vectors live at a known offset.
-    if let Some(vector_offset) = find_reset_vector_offset(payload) {
-        rom[0..8].copy_from_slice(&payload[vector_offset..vector_offset + 8]);
-    }
-
-    Ok(rom)
-}
-
-fn find_reset_vector_offset(payload: &[u8]) -> Option<usize> {
-    if let Some(offset) = find_tiemu_flash_marker_vector_offset(payload) {
-        return Some(offset);
-    }
-
-    let common_offset = TIFL_COMMON_RESET_VECTOR_OFFSET;
-    if payload.len() >= common_offset + 8 && plausible_reset_vectors(&payload[common_offset..]) {
-        return Some(common_offset);
-    }
-
-    if payload.len() >= 8 && plausible_reset_vectors(payload) {
-        return Some(0);
-    }
-
-    if payload.len() < 8 {
-        return None;
-    }
-
-    for offset in (0..=payload.len() - 8).step_by(2) {
-        if plausible_reset_vectors(&payload[offset..]) {
-            return Some(offset);
+        if known != chosen {
+            return Err(Error::WrongModel { rom: known, chosen });
         }
-    }
-
-    None
-}
-
-fn find_tiemu_flash_marker_vector_offset(payload: &[u8]) -> Option<usize> {
-    if payload.len() < 10 + 8 {
-        return None;
-    }
-
-    // TiEmu flash.c looks for field 0x807f, skips four length bytes,
-    // then expects four 0xCC bytes and reads SSP/PC at +10.
-    for offset in 0..=payload.len().saturating_sub(10 + 8) {
-        if payload[offset] == 0x80
-            && payload[offset + 1] == 0x7f
-            && payload[offset + 6] == 0xcc
-            && payload[offset + 7] == 0xcc
-            && payload[offset + 8] == 0xcc
-            && payload[offset + 9] == 0xcc
-        {
-            return Some(offset + 10);
+        let spec = chosen.spec();
+        let (offset, bytes) = match &self.contents {
+            Contents::System(bytes) => (SYSTEM, bytes),
+            Contents::Dump(bytes) => (0, bytes),
+        };
+        let capacity = spec.flash_size - offset;
+        if bytes.len() > capacity {
+            return Err(Error::RomTooLarge {
+                size: bytes.len(),
+                capacity,
+            });
         }
+        let mut flash = vec![0xFF; spec.flash_size];
+        flash[offset..offset + bytes.len()].copy_from_slice(bytes);
+        if offset != 0 {
+            write_hardware_block(&mut flash, chosen);
+        }
+        Ok(flash)
     }
-
-    None
 }
 
-fn plausible_reset_vectors(bytes: &[u8]) -> bool {
-    let ssp = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    let pc = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    let ssp_24 = ssp & 0x00ff_ffff;
-    let pc_24 = pc & 0x00ff_ffff;
-
-    if ssp_24 == 0 || pc_24 == 0 || (ssp_24 & 1) != 0 || (pc_24 & 1) != 0 {
-        return false;
-    }
-
-    true
-}
-
-struct TiflRecord {
-    name: String,
-    /// Raw date bytes from TIFL header at offset +12..+16.
-    #[cfg_attr(not(feature = "logging"), allow(dead_code))]
-    date: [u8; 4],
-    data_offset: usize,
-    end_offset: usize,
-}
-
-fn parse_tifl_record(bytes: &[u8], start: usize) -> Option<TiflRecord> {
-    if start >= bytes.len() || bytes.get(start..start + TIFL_MAGIC.len())? != TIFL_MAGIC {
-        return None;
-    }
-
-    // TiEmu reads: magic(8), unknown(4), date(4), name_len(1), name bytes,
-    // then skips to absolute record offset 0x4a before reading size (LE u32).
-    let date_offset = start + 12;
-    let date = [
-        *bytes.get(date_offset)?,
-        *bytes.get(date_offset + 1)?,
-        *bytes.get(date_offset + 2)?,
-        *bytes.get(date_offset + 3)?,
+/// Writes what a calculator's boot code says about its hardware.
+fn write_hardware_block(flash: &mut [u8], model: CalculatorModel) {
+    const BLOCK: u32 = 0x108;
+    const LENGTH: u16 = 24;
+    let spec = model.spec();
+    // The boot code of a calculator with flash has this byte.
+    flash[0x65] = 0xF0;
+    flash[0x104..0x108].copy_from_slice(&(spec.flash_base + BLOCK).to_be_bytes());
+    flash[0x108..0x10A].copy_from_slice(&LENGTH.to_be_bytes());
+    // The model, its revision, three parts of the boot version, the gate array.
+    let longs = [
+        spec.hardware_id,
+        spec.gate_array - 1,
+        1,
+        1,
+        1,
+        spec.gate_array,
     ];
-    let name_len_offset = start + 16;
-    let name_len = *bytes.get(name_len_offset)? as usize;
-    let name_start = name_len_offset + 1;
-    let name_end = name_start.checked_add(name_len)?;
-    let name_bytes = bytes.get(name_start..name_end)?;
+    for (slot, long) in flash[0x10A..0x122].chunks_exact_mut(4).zip(longs) {
+        slot.copy_from_slice(&long.to_be_bytes());
+    }
+}
 
-    let size_offset = start + TIFL_SIZE_FIELD_OFFSET;
-    let payload_len = read_le_u32(bytes, size_offset)? as usize;
-    let data_offset = size_offset + 4;
-    let end_offset = data_offset.checked_add(payload_len)?;
-    if end_offset > bytes.len() {
+struct Record<'a> {
+    name: &'a [u8],
+    device: u8,
+    data: &'a [u8],
+}
+
+/// The record with the system. A license may come before it or enclose it.
+fn system_record(mut bytes: &[u8]) -> Option<Record<'_>> {
+    loop {
+        let record = record(bytes)?;
+        if !record.name.eq_ignore_ascii_case(b"license") {
+            return Some(record);
+        }
+        bytes = if record.data.starts_with(TAG) {
+            record.data
+        } else {
+            &bytes[DATA + record.data.len()..]
+        };
+    }
+}
+
+fn record(bytes: &[u8]) -> Option<Record<'_>> {
+    let header = bytes.get(..DATA)?;
+    if !header.starts_with(TAG) {
         return None;
     }
-
-    let name = String::from_utf8_lossy(name_bytes).to_string();
-    Some(TiflRecord {
+    let name = header.get(NAME + 1..)?.get(..header[NAME].into())?;
+    let size = u32::from_le_bytes(header[SIZE..DATA].try_into().ok()?);
+    Some(Record {
         name,
-        date,
-        data_offset,
-        end_offset,
+        device: header[DEVICE],
+        data: bytes[DATA..].get(..usize::try_from(size).ok()?)?,
     })
 }
 
-fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let b0 = *bytes.get(offset)?;
-    let b1 = *bytes.get(offset + 1)?;
-    let b2 = *bytes.get(offset + 2)?;
-    let b3 = *bytes.get(offset + 3)?;
-    Some(u32::from_le_bytes([b0, b1, b2, b3]))
+/// Finds where the CPU starts, given all of the flash.
+pub(crate) fn find_start(flash: &[u8]) -> Option<Start> {
+    start_of(flash.get(SYSTEM..)?)
+}
+
+/// Finds the start in a system: a field `807F` of four `CC` bytes, and then the
+/// first stack pointer and PC.
+fn start_of(system: &[u8]) -> Option<Start> {
+    let found = system.windows(18).find(|bytes| {
+        bytes[0] == 0x80 && bytes[1] == 0x7F && bytes[6..10] == [0xCC, 0xCC, 0xCC, 0xCC]
+    })?;
+    Some(Start {
+        stack: long(found, 10)?,
+        pc: long(found, 14)?,
+    })
+}
+
+fn long(bytes: &[u8], at: usize) -> Option<u32> {
+    let bytes = bytes.get(at..)?.get(..4)?;
+    Some(u32::from_be_bytes(bytes.try_into().ok()?))
+}
+
+/// The model whose flash starts where this address is.
+fn model_at(pc: u32) -> Option<CalculatorModel> {
+    match pc >> 20 {
+        0x2 | 0x3 => Some(CalculatorModel::Ti89),
+        0x4 | 0x5 => Some(CalculatorModel::Ti92Plus),
+        0x8..=0xB => Some(CalculatorModel::Ti89Ti),
+        _ => None,
+    }
+}
+
+/// Tells a TI-89 from a Voyage 200 by the dump's hardware block.
+fn model_of_dump(flash: &[u8]) -> Option<CalculatorModel> {
+    // Both have their flash at the same address.
+    let base = CalculatorModel::Ti89.spec().flash_base;
+    let block = long(flash, 0x104)?.checked_sub(base)?;
+    let id = long(flash, block as usize + 2)?;
+    [CalculatorModel::Ti89, CalculatorModel::TiV200]
+        .into_iter()
+        .find(|model| model.spec().hardware_id == id)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use std::{io::Write, path::Path};
 
     use super::*;
 
-    fn make_tifl_record(name: &str, payload: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(TIFL_MAGIC);
-        out.extend_from_slice(&[0; 4]);
-        out.extend_from_slice(&[0; 4]);
-        out.push(name.len() as u8);
-        out.extend_from_slice(name.as_bytes());
-        out.resize(TIFL_SIZE_FIELD_OFFSET, 0);
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(payload);
-        out
+    const PEDROM_89: &[u8] = include_bytes!("../../examples/PedroM-89.89u");
+    const PEDROM_89_RAW: &[u8] = include_bytes!("../tests/roms/pedrom89.tib");
+    const PEDROM_TITANIUM: &[u8] = include_bytes!("../tests/roms/pedrom89ti.tib");
+    const PEDROM_92_PLUS: &[u8] = include_bytes!("../tests/roms/pedrom9x.tib");
+    const PEDROM_V200: &[u8] = include_bytes!("../tests/roms/pedromv2.tib");
+
+    fn record(name: &str, device: u8, data: &[u8]) -> Vec<u8> {
+        let mut record = vec![0; DATA];
+        record[..TAG.len()].copy_from_slice(TAG);
+        record[NAME] = name.len() as u8;
+        record[NAME + 1..NAME + 1 + name.len()].copy_from_slice(name.as_bytes());
+        record[DEVICE] = device;
+        record[SIZE..DATA].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        record.extend_from_slice(data);
+        record
     }
 
     #[test]
-    fn rom_image_new_rejects_oversized_bytes() {
-        let oversized = vec![0u8; MAX_SUPPORTED_ROM_IMAGE_SIZE + 1];
-        let err = RomImage::new(oversized).unwrap_err();
-        assert_eq!(
-            err,
-            Error::RomTooLarge {
-                size: MAX_SUPPORTED_ROM_IMAGE_SIZE + 1,
-                capacity: MAX_SUPPORTED_ROM_IMAGE_SIZE,
+    fn finds_the_model_of_every_test_rom() {
+        let model = |bytes| RomImage::from_bytes(bytes).unwrap().model();
+        assert_eq!(model(PEDROM_89), Some(CalculatorModel::Ti89));
+        assert_eq!(model(PEDROM_TITANIUM), Some(CalculatorModel::Ti89Ti));
+        assert_eq!(model(PEDROM_92_PLUS), Some(CalculatorModel::Ti92Plus));
+        assert_eq!(model(PEDROM_89_RAW), None);
+        assert_eq!(model(PEDROM_V200), None);
+        let v200 = record("basecode", 0x88, PEDROM_V200);
+        assert_eq!(model(&v200), Some(CalculatorModel::TiV200));
+    }
+
+    #[test]
+    fn an_upgrade_becomes_a_flash_with_a_hardware_block() {
+        let rom = RomImage::from_bytes(PEDROM_TITANIUM).unwrap();
+        let flash = rom.flash(CalculatorModel::Ti89Ti).unwrap();
+
+        assert_eq!(flash.len(), 4 << 20);
+        assert_eq!(flash[0x65], 0xF0);
+        assert_eq!(flash[0x104..0x108], [0x00, 0x80, 0x01, 0x08]);
+        let longs = [0, 0, 0, 9, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+        assert_eq!(flash[0x108..0x10A], [0, 24]);
+        assert_eq!(flash[0x10A..0x11E], longs);
+        assert_eq!(flash[0x11E..0x122], [0, 0, 0, 3]);
+        assert_eq!(flash[0x1_2000..][..PEDROM_TITANIUM.len()], *PEDROM_TITANIUM);
+        assert_eq!(flash.last(), Some(&0xFF));
+
+        let start = find_start(&flash).unwrap();
+        assert_eq!((start.stack, start.pc), (0x4C00, 0x81_2188));
+    }
+
+    #[test]
+    fn a_license_record_is_skipped_before_or_around_the_system() {
+        let system = record("basecode", 0x98, PEDROM_89_RAW);
+        let mut before = record("License", 0x98, b"some text");
+        before.extend_from_slice(&system);
+        let around = record("license", 0x98, &system);
+
+        for file in [before, around] {
+            let rom = RomImage::from_bytes(&file).unwrap();
+            assert_eq!(rom.model(), Some(CalculatorModel::Ti89));
+            let flash = rom.flash(CalculatorModel::Ti89).unwrap();
+            assert_eq!(flash[0x1_2000..][..PEDROM_89_RAW.len()], *PEDROM_89_RAW);
+        }
+    }
+
+    #[test]
+    fn a_full_dump_keeps_its_bytes_and_names_its_model() {
+        for (file, model) in [
+            (PEDROM_89_RAW, CalculatorModel::Ti89),
+            (PEDROM_TITANIUM, CalculatorModel::Ti89Ti),
+            (PEDROM_92_PLUS, CalculatorModel::Ti92Plus),
+            (PEDROM_V200, CalculatorModel::TiV200),
+        ] {
+            let dump = RomImage::from_bytes(file).unwrap().flash(model).unwrap();
+            let rom = RomImage::from_bytes(&dump).unwrap();
+            assert_eq!(rom.model(), Some(model));
+            assert!(rom.flash(model).unwrap() == dump);
+        }
+    }
+
+    #[test]
+    fn the_wrong_model_is_refused() {
+        let refused = |file, chosen| {
+            let error = RomImage::from_bytes(file).unwrap().flash(chosen).err();
+            match error {
+                Some(Error::WrongModel { rom, chosen: again }) if again == chosen => rom,
+                other => panic!("{other:?}"),
             }
-        );
+        };
+        use CalculatorModel::{Ti89, Ti89Ti, Ti92Plus, TiV200};
+        assert_eq!(refused(PEDROM_92_PLUS, Ti89), Ti92Plus);
+        assert_eq!(refused(PEDROM_92_PLUS, TiV200), Ti92Plus);
+        assert_eq!(refused(PEDROM_89, TiV200), Ti89);
+        assert_eq!(refused(PEDROM_89_RAW, Ti89Ti), Ti89);
     }
 
     #[test]
-    fn rom_image_is_empty_returns_true_for_zero_bytes() {
-        let image = RomImage::new(vec![]).unwrap();
-        assert!(image.is_empty());
-        assert_eq!(image.len(), 0);
-    }
-
-    #[test]
-    fn rom_image_from_path_returns_io_failure_for_missing_file() {
-        let err = RomImage::from_path("/nonexistent/path/to/rom.bin").unwrap_err();
-        assert!(matches!(err, Error::Io(_)));
-    }
-
-    #[test]
-    fn rom_image_from_path_loads_file_contents() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        let payload = b"\x12\x34\x56\x78";
-        tmp.write_all(payload).unwrap();
-
-        let image = RomImage::from_path(tmp.path()).unwrap();
-        assert_eq!(image.bytes(), payload);
-        assert_eq!(image.len(), 4);
-        assert!(!image.is_empty());
-    }
-
-    #[test]
-    fn rom_image_from_path_extracts_tifl_payload() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        let mut payload = vec![0xAA; 0x100];
-        payload[0..8].copy_from_slice(&[0x00, 0x40, 0x00, 0x70, 0x00, 0x10, 0x13, 0xFC]);
-        let container = make_tifl_record("basecode", &payload);
-        tmp.write_all(&container).unwrap();
-
-        let image = RomImage::from_path(tmp.path()).unwrap();
-        assert_eq!(image.len(), TIEMU_FAKE_ROM_SIZE);
-        assert_eq!(&image.bytes()[0..8], &payload[0..8]);
-        assert_eq!(image.bytes()[0x65], 0xf0);
+    fn files_that_are_no_rom_are_refused() {
+        let error = |bytes: &[u8]| RomImage::from_bytes(bytes).err();
+        assert_eq!(error(b""), Some(Error::NotARom));
+        assert_eq!(error(b"hello"), Some(Error::NotARom));
+        assert_eq!(error(&vec![0; 2 << 20]), Some(Error::NotARom));
         assert_eq!(
-            &image.bytes()[TIEMU_UPGRADE_LOAD_OFFSET..TIEMU_UPGRADE_LOAD_OFFSET + payload.len()],
-            payload.as_slice()
+            error(&PEDROM_89[..PEDROM_89.len() / 2]),
+            Some(Error::DamagedRom)
         );
-    }
-
-    #[test]
-    fn rom_image_from_path_extracts_tifl_payload_after_license_record() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        let mut payload = vec![0x11; 0x120];
-        payload[0..8].copy_from_slice(&[0x00, 0x40, 0x00, 0x70, 0x00, 0x10, 0x13, 0xFC]);
-        let inner = make_tifl_record("basecode", &payload);
-        let container = make_tifl_record("License", &inner);
-        tmp.write_all(&container).unwrap();
-
-        let image = RomImage::from_path(tmp.path()).unwrap();
-        assert_eq!(&image.bytes()[0..8], &payload[0..8]);
         assert_eq!(
-            &image.bytes()[TIEMU_UPGRADE_LOAD_OFFSET..TIEMU_UPGRADE_LOAD_OFFSET + payload.len()],
-            payload.as_slice()
+            error(&record("basecode", 0x98, b"nothing")),
+            Some(Error::DamagedRom)
         );
-    }
-
-    #[test]
-    fn rom_image_from_path_prefers_common_tifl_vector_offset() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        let mut payload = vec![0x11; 0x400];
-        payload[0..8].copy_from_slice(&[0x80, 0x0f, 0x00, 0x15, 0x5c, 0x3e, 0x80, 0x11]);
-        payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
-            .copy_from_slice(&[0x00, 0x40, 0x00, 0x70, 0x00, 0x10, 0x13, 0xFC]);
-
-        let container = make_tifl_record("basecode", &payload);
-        tmp.write_all(&container).unwrap();
-
-        let image = RomImage::from_path(tmp.path()).unwrap();
+        assert_eq!(error(TAG), Some(Error::DamagedRom));
+        let (size, capacity) = (5 << 20, 4 << 20);
         assert_eq!(
-            &image.bytes()[0..8],
-            &payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
+            error(&vec![0; size]),
+            Some(Error::RomTooLarge { size, capacity })
         );
     }
 
     #[test]
-    fn rom_image_from_path_prefers_tiemu_flash_marker_vectors_over_common_offset() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        let mut payload = vec![0x11; 0x400];
-
-        // Valid but lower-priority common offset vectors.
-        payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
-            .copy_from_slice(&[0x00, 0x40, 0x00, 0x70, 0x00, 0x10, 0x13, 0xfc]);
-
-        // TiEmu marker and preferred vectors at offset 0x30 (+10 after marker).
-        payload[0x30] = 0x80;
-        payload[0x31] = 0x7f;
-        payload[0x36] = 0xcc;
-        payload[0x37] = 0xcc;
-        payload[0x38] = 0xcc;
-        payload[0x39] = 0xcc;
-        payload[0x3a..0x42].copy_from_slice(&[0x00, 0x60, 0x00, 0x20, 0x00, 0x20, 0x00, 0x40]);
-
-        let container = make_tifl_record("basecode", &payload);
-        tmp.write_all(&container).unwrap();
-
-        let image = RomImage::from_path(tmp.path()).unwrap();
-        assert_eq!(&image.bytes()[0..8], &payload[0x3a..0x42]);
-    }
-
-    #[test]
-    fn rom_image_from_path_accepts_common_vectors_with_high_address_byte() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        let mut payload = vec![0x22; 0x400];
-        payload[0..8].copy_from_slice(&[0x80, 0x0f, 0x00, 0x15, 0x5c, 0x3e, 0x80, 0x11]);
-        payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
-            .copy_from_slice(&[0x00, 0x70, 0x00, 0x00, 0x3d, 0x7c, 0x00, 0x40]);
-
-        let container = make_tifl_record("basecode", &payload);
-        tmp.write_all(&container).unwrap();
-
-        let image = RomImage::from_path(tmp.path()).unwrap();
+    fn a_system_that_does_not_fit_is_refused() {
+        let mut system = PEDROM_89_RAW.to_vec();
+        system.resize(2 << 20, 0);
+        let rom = RomImage::from_bytes(&record("basecode", 0x98, &system)).unwrap();
+        let (size, capacity) = (2 << 20, (2 << 20) - 0x1_2000);
         assert_eq!(
-            &image.bytes()[0..8],
-            &payload[TIFL_COMMON_RESET_VECTOR_OFFSET..TIFL_COMMON_RESET_VECTOR_OFFSET + 8]
+            rom.flash(CalculatorModel::Ti89).err(),
+            Some(Error::RomTooLarge { size, capacity })
         );
     }
 
     #[test]
-    fn rom_image_from_path_extracts_bundled_ti89u_container() {
-        let rom_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("examples")
-            .join("PedroM-89.89u");
-
-        let image = RomImage::from_path(rom_path).unwrap();
-        assert!(!image.bytes().starts_with(TIFL_MAGIC));
-    }
-
-    #[test]
-    fn rom_image_from_path_rejects_truncated_tifl_record() {
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        // spellchecker: disable-next-line
-        let mut container = make_tifl_record("basecode", &[1, 2, 3]);
-        container.truncate(TIFL_SIZE_FIELD_OFFSET + 5);
-        tmp.write_all(&container).unwrap();
-
-        let err = RomImage::from_path(tmp.path()).unwrap_err();
-        assert_eq!(err, Error::DamagedRom);
+    fn a_missing_file_is_an_error() {
+        assert!(matches!(
+            RomImage::from_path("/no/such/file"),
+            Err(Error::Io(_))
+        ));
     }
 }

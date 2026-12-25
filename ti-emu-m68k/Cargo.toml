@@ -16,6 +16,3 @@ thiserror = { workspace = true }
 default = []
 # optional logging support, for ease of developing frontends
 logging = ["dep:log"]
-
-[dev-dependencies]
-tempfile = "3"

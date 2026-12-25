@@ -315,8 +315,14 @@ Each of these gets its own design.
      changes, to about 1.7 MB unoptimised or 0.9 MB for size. It does not work
      yet: unoptimised it calls every input an error, optimised it crashes at
      once. The unoptimised code also uses `MULU.L`, which the 68000 lacks.
-   - Not tried: a real linker, a working heap in 256 KB of RAM, 32-bit multiply and divide, and the
-     GCC backend for Rust, which may avoid the bug.
+   - Not tried: a real linker, a working heap in 256 KB of RAM, 32-bit
+     multiply and divide, and the GCC backend for Rust, which may avoid the bug.
+
+Before `ti-emu-m68k` is published:
+
+- Leave the large `C-ref` submodule out of the package, with `exclude` in
+  `Cargo.toml`.
+- Publish `m68k-emu` first. Its README lists what that needs.
 
 ## Left to the builder
 

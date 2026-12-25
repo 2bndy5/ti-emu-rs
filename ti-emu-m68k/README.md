@@ -34,6 +34,33 @@ states are there. Not there yet:
 - shades of gray, which programs make by switching between pictures
 - protection of the flash against writes, and the limits on running programs
 
+### Known limits
+
+What a program or an app can notice:
+
+- TI's own systems are tested on the TI-89 Titanium and the original TI-92, and
+  the TI-89's was tried by hand. There was no system from TI to try on the
+  TI-92 Plus and Voyage 200.
+- Memory and screen never make the CPU wait, so programs that depend on exact
+  timing can run a little too fast.
+- Two ways to switch the screen off are ignored: bit 0 of `$600015`, and bit 4 of
+  `$60001D` on hardware 1.
+- On the Titanium, the ports at `$700000` repeat every 32 bytes instead of 256.
+- The original TI-92 looks for 256 KB of RAM at its start. Which words are missing
+  then is inferred, not measured. TI's system accepts it.
+- The TI-92, TI-92 Plus and Voyage 200 have more than one ENTER key.
+  `KeyMask::ENTER` is one of them, and the others cannot be pressed.
+
+What to know about files:
+
+- A ROM for the original TI-92 has exactly 1 MB, with the first stack pointer and
+  PC in front. Fill a smaller one of your own with `$FF`.
+- A saved state includes the CPU's speed, and the keys that were down. After
+  loading one, set the speed that the user wants and release those keys.
+- Saved states can stop loading after an update, until the first release.
+- Only load states that you trust. A damaged one is refused, but one that was
+  changed on purpose can hold a key down until a reset.
+
 ## Quick start
 
 ```rust
@@ -67,7 +94,8 @@ between two sessions.
 
 `Calculator::set_clock_speed` makes the CPU faster or slower than the real one,
 for example for a system of your own that computes a lot. Timers, keys and the
-Titanium's clock keep their speed, and so do the clocks that `run` takes.
+Titanium's clock keep their speed, and so do the clocks that `run` takes. The
+speed can be 1 MHz to 1 GHz, but the computer has to keep up with it.
 
 You need your own copy of TI's systems. Their files are not in this repository.
 
@@ -77,9 +105,9 @@ You need your own copy of TI's systems. Their files are not in this repository.
 
 ## Tests
 
-`cargo test` starts PedroM on the four models that it supports and compares the screens with
-`tests/screens`. After an intended change, `UPDATE_SCREENS=1 cargo test` writes
-new ones. Look at them before committing.
+`cargo test` starts PedroM on the four models that it supports and compares the
+screens with `tests/screens`. After an intended change,
+`UPDATE_SCREENS=1 cargo test` writes new ones. Look at them before committing.
 
 Tests that need TI's systems are ignored:
 

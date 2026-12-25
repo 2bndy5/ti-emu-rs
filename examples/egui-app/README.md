@@ -20,6 +20,8 @@ cargo run --release -p egui-app -- ti-emu-m68k/tests/roms/pedromv2.tib v200
 The CPU speed slider makes the calculator compute up to 10 times as fast as the
 real one. Its timers and clock keep their speed.
 
+The Titanium's clock is set to UTC, not to your local time.
+
 ## Keys
 
 Click the buttons, or type. Characters go to the key with the same label, and:

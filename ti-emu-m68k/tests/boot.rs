@@ -120,7 +120,6 @@ fn the_time_set_when_ti_os_first_sleeps_stays_on_the_titanium() {
     while !calc.is_asleep() {
         seconds(&mut calc, 0.01);
     }
-    println!("first asleep after {} clocks", calc.clock());
     calc.set_time(941_000_000);
     seconds(&mut calc, 40.0);
     let time = [0x71_0046, 0x71_0047, 0x71_0048, 0x71_0049].map(|port| calc.peek(port));

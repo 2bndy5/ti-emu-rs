@@ -1,4 +1,4 @@
-# egui_app
+# egui-app
 
 Local example showing how to embed `ti-emu-m68k` in a simple `egui` application.
 
@@ -41,6 +41,3 @@ Click the buttons, or type. Characters go to the key with the same label, and:
 - Reset, which keeps only the flash, as taking out the batteries does
 - CPU registers
 - Memory (up to 256 bytes)
-
-Note: this example depends on the local `ti-emu-m68k` crate via a relative path
-and is not intended for publishing on crates.io.

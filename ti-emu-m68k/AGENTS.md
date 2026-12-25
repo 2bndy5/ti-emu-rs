@@ -1,9 +1,11 @@
 <!-- markdownlint-disable MD013 -->
-# Agent Tracking Log
+# Instructions for agents
 
 ## Constraints and guidelines
 
-- Our primary source of truth is the [TiEmu project (kept here as a git submodule)](/C-ref) (written in C).
+- Our primary source of truth is the [TiEmu project](https://github.com/2bndy5/tiemu) (written in C).
+  It is under the GPL, version 2, so learn from it but do not copy code.
+- The hardware is described in [doc-ref/](doc-ref).
 - We don't care about regressions in the rust code until
   the ti-emu-m68k crate hits v1.0 (true stability).
 - run tests with `cargo test` to validate existing functionality.
@@ -12,7 +14,7 @@
   - new tests should be isolated to the module that the test is focused on.
     Tests that run a real operating system are in `tests/`.
   - code used to setup/teardown/mock for tests should not be duplicated in multiple modules.
-    Duplicated code can be avoided by added it to a suitable module (guarded by `#[cfg(test)])`),
+    Duplicated code can be avoided by adding it to a suitable module (guarded by `#[cfg(test)]`),
     and then importing it in other test modules as needed.
 - code coverage can be measured with `cargo llvm-cov --json`. The JSON results are printed to stdout. This requires [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) installed.
 - use `cargo clippy` to lint the project.

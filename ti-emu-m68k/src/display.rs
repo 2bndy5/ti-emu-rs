@@ -1,4 +1,4 @@
-/// Dimensions of a linear framebuffer in pixels.
+/// The size of a screen in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayGeometry {
     /// Width in pixels.
@@ -8,7 +8,7 @@ pub struct DisplayGeometry {
     pub height: usize,
 }
 
-/// Byte-per-pixel display buffer.
+/// What a screen shows, with one byte per pixel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayBuffer {
     geometry: DisplayGeometry,
@@ -16,100 +16,51 @@ pub struct DisplayBuffer {
 }
 
 impl DisplayBuffer {
-    /// Creates a black-filled display buffer.
-    #[must_use]
-    pub fn new(width: usize, height: usize) -> Self {
-        Self::from_fill(width, height, 0)
-    }
-
-    /// Creates a display buffer filled with the provided byte value.
-    #[must_use]
-    pub fn from_fill(width: usize, height: usize, value: u8) -> Self {
-        let len = width.saturating_mul(height);
-
+    /// A screen on which every pixel is 0.
+    pub(crate) fn new(geometry: DisplayGeometry) -> Self {
         Self {
-            geometry: DisplayGeometry { width, height },
-            pixels: vec![value; len],
+            geometry,
+            pixels: vec![0; geometry.width * geometry.height],
         }
     }
 
-    /// Returns buffer geometry.
+    /// The size of the screen.
     #[must_use]
     pub const fn geometry(&self) -> DisplayGeometry {
         self.geometry
     }
 
-    /// Returns an immutable slice of all pixel bytes.
+    /// All pixels, row by row from the top.
     #[must_use]
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
 
-    /// Returns a mutable slice of all pixel bytes.
-    pub fn pixels_mut(&mut self) -> &mut [u8] {
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
         &mut self.pixels
     }
 
-    /// Returns one pixel value if coordinates are in range.
+    /// One pixel, or `None` outside of the screen.
     #[must_use]
     pub fn get_pixel(&self, x: usize, y: usize) -> Option<u8> {
-        self.index_of(x, y).map(|index| self.pixels[index])
-    }
-
-    /// Writes one pixel and returns whether coordinates were in range.
-    pub fn set_pixel(&mut self, x: usize, y: usize, value: u8) -> bool {
-        let Some(index) = self.index_of(x, y) else {
-            return false;
-        };
-
-        self.pixels[index] = value;
-        true
-    }
-
-    /// Fills every pixel with the provided value.
-    pub fn clear(&mut self, value: u8) {
-        self.pixels.fill(value);
-    }
-
-    /// Returns total number of pixels in the backing storage.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.pixels.len()
-    }
-
-    /// Returns true when the backing storage is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pixels.is_empty()
-    }
-
-    fn index_of(&self, x: usize, y: usize) -> Option<usize> {
-        if x >= self.geometry.width || y >= self.geometry.height {
-            return None;
-        }
-
-        Some(y * self.geometry.width + x)
+        let DisplayGeometry { width, height } = self.geometry;
+        (x < width && y < height).then(|| self.pixels[y * width + x])
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DisplayBuffer;
+    use super::{DisplayBuffer, DisplayGeometry};
 
     #[test]
-    fn stores_pixels_in_row_major_order() {
-        let mut buffer = DisplayBuffer::new(4, 3);
-
-        assert!(buffer.set_pixel(2, 1, 0x7f));
-        assert_eq!(buffer.get_pixel(2, 1), Some(0x7f));
-        assert_eq!(buffer.pixels()[6], 0x7f);
-    }
-
-    #[test]
-    fn rejects_out_of_bounds_writes() {
-        let mut buffer = DisplayBuffer::new(2, 2);
-
-        assert!(!buffer.set_pixel(2, 1, 1));
-        assert_eq!(buffer.get_pixel(2, 1), None);
+    fn there_are_no_pixels_outside_of_the_screen() {
+        let mut buffer = DisplayBuffer::new(DisplayGeometry {
+            width: 4,
+            height: 3,
+        });
+        buffer.pixels_mut()[6] = 0x7F;
+        assert_eq!(buffer.get_pixel(2, 1), Some(0x7F));
+        assert_eq!(buffer.get_pixel(4, 0), None);
+        assert_eq!(buffer.get_pixel(0, 3), None);
     }
 }

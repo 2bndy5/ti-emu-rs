@@ -25,13 +25,3 @@ updates:
       cargo:
         patterns:
           - "*"
-  - package-ecosystem: pip
-    directory: .github/
-    schedule:
-      interval: "monthly"
-    cooldown:
-      default-days: 7
-    groups:
-      pip:
-        patterns:
-          - "*"

@@ -82,10 +82,9 @@ impl<D: M68kDebugger> Calculator<D> {
         pc: u32,
         debugger: D,
     ) -> Self {
-        let screen = model.display_geometry();
         let mut calc = Self {
             cpu: M68k::with_debugger(Machine::new(model, flash), debugger),
-            display: DisplayBuffer::new(screen.width, screen.height),
+            display: DisplayBuffer::new(model.display_geometry()),
             overshoot: 0,
         };
         calc.start(stack, pc);

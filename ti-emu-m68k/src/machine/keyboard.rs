@@ -1,5 +1,6 @@
 //! The keys, and how long they stay down.
 
+use crate::input::Rows;
 use crate::state::{LAST_CLOCK, Reader, Saved, ensure};
 use crate::{CalculatorModel, Error, KeyMask};
 use std::collections::VecDeque;
@@ -93,7 +94,7 @@ impl Keyboard {
     }
 
     fn interrupt_of(&self, key: KeyMask) -> u8 {
-        let is_in_matrix = key.to_keyboard_scan(self.model).rows() != [0; 10];
+        let is_in_matrix = key.matrix_rows(self.model) != Rows::default();
         if key == KeyMask::ON {
             1 << 6
         } else {
@@ -104,7 +105,7 @@ impl Keyboard {
     /// The columns with a pressed key in a row that is not hidden. Both are
     /// inverted: a 0 bit is a pressed key, and a 1 bit hides its row.
     pub fn columns(&self, hidden_rows: u16) -> u8 {
-        let rows = self.down.to_keyboard_scan(self.model).rows();
+        let rows = self.down.matrix_rows(self.model);
         let pressed = rows
             .iter()
             .enumerate()

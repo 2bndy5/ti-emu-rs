@@ -11,7 +11,7 @@ const ON: u8 = 255;
 /// the leftmost.
 pub(crate) fn draw(ram: &[u8], ports: &Ports, model: CalculatorModel, buffer: &mut DisplayBuffer) {
     if !ports.screen_on {
-        buffer.clear(0);
+        buffer.pixels_mut().fill(0);
         return;
     }
     let start = if model.spec().gate_array == 1 {
@@ -38,15 +38,22 @@ mod tests {
     use crate::machine::ports::Ports;
     use crate::{CalculatorModel, DisplayBuffer};
 
+    /// The screen, drawn over one with other contents.
+    fn drawn(ram: &[u8], ports: &Ports, model: CalculatorModel) -> DisplayBuffer {
+        let mut buffer = DisplayBuffer::new(model.display_geometry());
+        buffer.pixels_mut().fill(7);
+        draw(ram, ports, model, &mut buffer);
+        assert!(buffer.pixels().iter().all(|pixel| [0, 255].contains(pixel)));
+        buffer
+    }
+
     /// Which pixels are on, for a RAM with these bytes.
     fn pixels(ports: &Ports, bytes: &[(usize, u8)]) -> Vec<(usize, usize)> {
         let mut ram = vec![0; 0x4_0000];
         for &(offset, value) in bytes {
             ram[offset] = value;
         }
-        let mut buffer = DisplayBuffer::from_fill(160, 100, 7);
-        draw(&ram, ports, CalculatorModel::Ti89, &mut buffer);
-        assert!(buffer.pixels().iter().all(|pixel| [0, 255].contains(pixel)));
+        let buffer = drawn(&ram, ports, CalculatorModel::Ti89);
         (0..100)
             .flat_map(|y| (0..160).map(move |x| (x, y)))
             .filter(|&(x, y)| buffer.get_pixel(x, y) == Some(255))
@@ -88,11 +95,8 @@ mod tests {
             ports.write1(0x11, address[1]);
             let mut ram = vec![0; 0x2_0000];
             ram[offset] = 0x80;
-            let mut buffer = DisplayBuffer::from_fill(240, 128, 7);
-            draw(&ram, &ports, CalculatorModel::Ti92, &mut buffer);
-            let pixels = buffer.pixels();
-            assert!(pixels.iter().all(|pixel| [0, 255].contains(pixel)));
-            pixels.iter().position(|&pixel| pixel == 255)
+            let buffer = drawn(&ram, &ports, CalculatorModel::Ti92);
+            buffer.pixels().iter().position(|&pixel| pixel == 255)
         };
         assert_eq!(first_pixels([0x08, 0x88], 0x4440), Some(0));
         // The last 8 bytes of RAM, and then its start.

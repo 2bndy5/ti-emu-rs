@@ -11,7 +11,7 @@ use ti_emu_m68k::{Calculator, CalculatorModel, Error, RomImage};
 const DEFAULT_ROM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../PedroM-89.89u");
 
 fn main() -> eframe::Result<()> {
-    if log::set_boxed_logger(Box::new(logging::SimpleLogger)).is_ok() {
+    if log::set_logger(&logging::SimpleLogger).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
     let mut arguments = std::env::args_os().skip(1);
@@ -47,7 +47,7 @@ fn load(rom: PathBuf, model: Option<String>) -> Result<Calculator, String> {
         _ => {
             return Err(format!(
                 "{name}: use ti89, titanium, ti92, ti92plus or v200"
-            ))
+            ));
         }
     };
     Calculator::with_model(image, model).map_err(error)

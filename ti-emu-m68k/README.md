@@ -67,6 +67,10 @@ What to know about files:
 
 ## Quick start
 
+```bash
+cargo add ti-emu-m68k
+```
+
 ```rust
 use ti_emu_m68k::{Calculator, CalculatorModel, KeyMask, RomImage};
 

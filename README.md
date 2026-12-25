@@ -17,6 +17,10 @@ cargo run --release -p egui-app
 The crates shall be frontend-agnostic.
 This is meant to improve portability and adoption.
 
+## Releases
+
+After each merge, [release-plz](https://release-plz.dev) opens or renews a pull request with the next versions and changelogs. Merging that one publishes the crates on [crates.io](https://crates.io/crates/ti-emu-m68k) and makes a release for each, with a tag such as `ti-emu-m68k/v0.2.0`.
+
 ## License
 
 In keeping with the spirit of the original ti-calc projects,

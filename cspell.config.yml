@@ -2,18 +2,24 @@ version: "0.2"
 words:
   - autovector
   - autovectored
+  - binstall
   - bitfield
   - bitfields
   - bitflag
   - bitflags
+  - bndy
   - clippy
   - Deque
   - egui
+  - endfor
   - frontends
   - longword
   - nurfile
   - pedrom
   - Pelissier
+  - println
+  - RUSTFLAGS
+  - rustup
   - thiserror
   - tiemu
   - Tifl

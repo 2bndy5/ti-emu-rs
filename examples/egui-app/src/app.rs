@@ -1,69 +1,205 @@
-use ti_emu_m68k::{
-    CalculatorModel, EmulationBackend, ModelBackend, m68k_emu::{M68kDebugger, OpCode, Registers as M68kRegisters}
-};
+use crate::debugger::Debugger;
+use crate::keys::{buttons, clocks_for, key_of_char, key_of_key};
+use egui::{Color32, ColorImage, Event, Sense, TextureHandle, TextureOptions, Vec2};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use ti_emu_m68k::{Calculator, KeyMask};
 
-pub struct DebugProbeLogger;
+const DARK: Color32 = Color32::from_rgb(0x1C, 0x24, 0x20);
+const LIGHT: Color32 = Color32::from_rgb(0xC4, 0xCF, 0xA1);
 
-impl M68kDebugger for DebugProbeLogger {
-    fn on_execute_end(
-        &self,
-        pc_start: u32,
-        instruction: &OpCode,
-        cycles: u8,
-        _registers: &M68kRegisters,
-    ) {
-        log::debug!("Executed instruction at 0x{pc_start:08X}: {instruction:?} ({cycles} cycles)");
+pub struct App {
+    /// The calculator, or why there is none.
+    calculator: Result<Calculator, String>,
+    debugger: Debugger,
+    texture: Option<TextureHandle>,
+    scale: f32,
+    last_frame: Instant,
+    /// The keys held on the computer's keyboard, and the button held with the
+    /// mouse.
+    held: KeyMask,
+    clicked: KeyMask,
+}
+
+impl App {
+    pub fn new(mut calculator: Result<Calculator, String>) -> Self {
+        match &mut calculator {
+            Ok(calculator) => calculator.set_time(seconds_since_1997()),
+            Err(error) => log::error!("{error}"),
+        }
+        Self {
+            calculator,
+            debugger: Debugger::default(),
+            texture: None,
+            scale: 2.0,
+            last_frame: Instant::now(),
+            held: KeyMask::empty(),
+            clicked: KeyMask::empty(),
+        }
     }
 }
 
-pub struct App {
-    pub backend: ModelBackend<DebugProbeLogger>,
-    pub scale: f32,
-    pub texture: Option<egui::TextureHandle>,
-    pub last_frame_cycles: u64,
-    pub breakpoint_input: String,
-    pub watchpoint_input: String,
-    pub breakpoints: Vec<u32>,
-    pub watchpoints: Vec<u32>,
-    pub memory_address_input: String,
-    pub memory_length_input: String,
-    pub memory_dump_base: u32,
-    pub memory_dump: Vec<u8>,
-    pub register_snapshot: Option<M68kRegisters>,
-    pub last_error: Option<String>,
+/// The time in UTC.
+fn seconds_since_1997() -> u32 {
+    let start = UNIX_EPOCH + Duration::from_secs(852_076_800);
+    let elapsed = SystemTime::now().duration_since(start);
+    elapsed.unwrap_or_default().as_secs() as u32
 }
 
-impl Default for App {
-    fn default() -> Self {
-        let mut backend =
-            ModelBackend::new_with_debugger(DebugProbeLogger).with_model(CalculatorModel::Ti89Ti);
-        let mut last_error = None;
+/// Passes the computer's keyboard on to the calculator.
+fn read_keyboard(ui: &egui::Ui, calculator: &mut Calculator, held: &mut KeyMask) {
+    if ui.ctx().egui_wants_keyboard_input() {
+        calculator.release(*held);
+        *held = KeyMask::empty();
+        return;
+    }
+    ui.input(|input| {
+        for event in &input.events {
+            match event {
+                Event::Text(text) => {
+                    for key in text.chars().filter_map(key_of_char) {
+                        calculator.press(key);
+                        calculator.release(key);
+                    }
+                }
+                Event::Key { key, pressed, .. } => {
+                    let Some(key) = key_of_key(*key) else {
+                        continue;
+                    };
+                    held.set(key, *pressed);
+                    if *pressed {
+                        calculator.press(key);
+                    } else {
+                        calculator.release(key);
+                    }
+                }
+                Event::WindowFocused(false) => {
+                    calculator.release(*held);
+                    *held = KeyMask::empty();
+                }
+                _ => {}
+            }
+        }
+    });
+}
 
-        if let Err(error) = backend.load_rom_from_path("examples/TI89Titanium_OS.89u") {
-            let err_str = error.to_string();
-            last_error = Some(format!("ROM load failed: {err_str}"));
-            log::error!("ROM load failed: {err_str}");
-        } else if let Err(error) = backend.reset() {
-            let err_str = error.to_string();
-            last_error = Some(format!("Reset failed: {err_str}"));
-            log::error!("Reset failed: {err_str}");
+/// Shows the calculator's keys. Returns the one that the mouse holds down.
+fn show_keys(ui: &mut egui::Ui, calculator: &Calculator) -> KeyMask {
+    let mut down = KeyMask::empty();
+    for row in buttons(calculator.model()) {
+        ui.horizontal(|ui| {
+            for (label, key) in *row {
+                // Without focus, so that Enter does not click it.
+                let button = egui::Button::new(*label)
+                    .min_size(Vec2::new(46.0, 24.0))
+                    .sense(Sense::CLICK);
+                if ui.add(button).is_pointer_button_down_on() {
+                    down |= *key;
+                }
+            }
+        });
+    }
+    down
+}
+
+fn show_screen(
+    ui: &mut egui::Ui,
+    calculator: &Calculator,
+    texture: &mut Option<TextureHandle>,
+    scale: f32,
+) {
+    let screen = calculator.display();
+    let size = [screen.geometry().width, screen.geometry().height];
+    let colors = screen.pixels().iter();
+    let colors = colors.map(|&pixel| if pixel == 0 { LIGHT } else { DARK });
+    let image = ColorImage::new(size, colors.collect());
+    let texture = texture.get_or_insert_with(|| {
+        ui.ctx()
+            .load_texture("screen", image.clone(), TextureOptions::NEAREST)
+    });
+    texture.set(image, TextureOptions::NEAREST);
+    ui.image((texture.id(), texture.size_vec2() * scale));
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let elapsed = self.last_frame.elapsed();
+        self.last_frame = Instant::now();
+
+        let calculator = match &mut self.calculator {
+            Ok(calculator) => calculator,
+            Err(error) => {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, &*error);
+                });
+                return;
+            }
+        };
+
+        read_keyboard(ui, calculator, &mut self.held);
+        if !self.debugger.is_paused {
+            calculator.run(clocks_for(elapsed));
         }
 
-        Self {
-            backend,
-            scale: 1.5,
-            texture: None,
-            last_frame_cycles: 0,
-            breakpoint_input: String::new(),
-            watchpoint_input: String::new(),
-            breakpoints: Vec::new(),
-            watchpoints: Vec::new(),
-            memory_address_input: String::from("0x00000000"),
-            memory_length_input: String::from("64"),
-            memory_dump_base: 0,
-            memory_dump: Vec::new(),
-            register_snapshot: None,
-            last_error,
+        egui::Panel::left("debugger")
+            .default_size(490.0)
+            .show_inside(ui, |ui| self.debugger.show(ui, calculator));
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(calculator.model().to_string());
+                ui.add(egui::Slider::new(&mut self.scale, 1.0..=4.0).text("scale"));
+            });
+            show_screen(ui, calculator, &mut self.texture, self.scale);
+            ui.separator();
+            let down = show_keys(ui, calculator);
+            calculator.press(down - self.clicked);
+            calculator.release(self.clicked - down);
+            self.clicked = down;
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load;
+    use egui::{Modifiers, PointerButton, Pos2, RawInput, Rect};
+    use std::collections::HashSet;
+
+    /// Draws the keys with these events, and returns the one held down.
+    fn frame(context: &egui::Context, calculator: &Calculator, events: Vec<Event>) -> KeyMask {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut down = KeyMask::empty();
+        let _ = context.run_ui(input, |ui| down = show_keys(ui, calculator));
+        down
+    }
+
+    #[test]
+    fn the_mouse_reaches_every_key() {
+        let context = egui::Context::default();
+        let calculator = load(crate::DEFAULT_ROM.into(), None).unwrap();
+        frame(&context, &calculator, vec![]);
+        let mut found = HashSet::new();
+        for y in (6..300).step_by(12) {
+            for x in (10..300).step_by(24) {
+                let pos = Pos2::new(x as f32, y as f32);
+                let button = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                let events = vec![Event::PointerMoved(pos), button(true)];
+                found.insert(frame(&context, &calculator, events));
+                let after = frame(&context, &calculator, vec![button(false)]);
+                assert_eq!(after, KeyMask::empty());
+            }
         }
+        found.remove(&KeyMask::empty());
+        assert_eq!(found.len(), 50);
     }
 }

@@ -2,7 +2,7 @@
 name = "egui-app"
 version = "0.1.0"
 edition = "2021"
-description = "A GUI example showing ti-emu-68k display buffer"
+description = "A GUI example showing ti-emu-m68k display buffer"
 publish = false
 
 [dependencies]

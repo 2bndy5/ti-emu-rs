@@ -2,9 +2,15 @@
 
 This project is a workspace that has ports the various ti-calc projects.
 
-- the [TiEmu](http://lpg.ticalc.org/prj_tiemu) project is ported to [ti-emu-68k](/ti-emu-68k).
+- the [TiEmu](http://lpg.ticalc.org/prj_tiemu) project is ported to [ti-emu-m68k](/ti-emu-m68k).
 
 Other projects may also be ported in the future, like [TiLP](http://lpg.ticalc.org/prj_tilp/index.html) and the [TilEm](http://lpg.ticalc.org/prj_tilem/).
+
+The [egui example](/examples/egui-app) shows it in a window:
+
+```bash
+cargo run --release -p egui-app
+```
 
 ## Scope
 

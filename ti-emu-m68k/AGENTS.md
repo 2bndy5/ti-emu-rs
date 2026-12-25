@@ -5,14 +5,15 @@
 
 - Our primary source of truth is the [TiEmu project (kept here as a git submodule)](/C-ref) (written in C).
 - We don't care about regressions in the rust code until
-  the ti-emu-68k crate hits v1.0 (true stability).
+  the ti-emu-m68k crate hits v1.0 (true stability).
 - run tests with `cargo test` to validate existing functionality.
+- never commit a ROM from TI. PedroM is free software and may be used in tests.
 - new functionality should be verified using new or existing tests.
   - new tests should be isolated to the module that the test is focused on.
-    Exceptions to this constraint are backend and machine_state modules (for now).
+    Tests that run a real operating system are in `tests/`.
   - code used to setup/teardown/mock for tests should not be duplicated in multiple modules.
     Duplicated code can be avoided by added it to a suitable module (guarded by `#[cfg(test)])`),
-    and then importing it in other test modules as needed (i.e. `NullM68kCore` in cpu68k/mod.rs).
+    and then importing it in other test modules as needed.
 - code coverage can be measured with `cargo llvm-cov --json`. The JSON results are printed to stdout. This requires [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) installed.
 - use `cargo clippy` to lint the project.
 - use `cargo fmt` to format the project.

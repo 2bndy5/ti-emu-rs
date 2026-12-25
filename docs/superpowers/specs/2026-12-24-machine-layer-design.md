@@ -189,6 +189,7 @@ autovectors.
 | 1 | every 64 ticks |
 | 2 | a key goes down |
 | 3 | every 16,384 ticks, if bit 2 of `$600015` is set |
+| 4 | every tick, if bit 6 of `$60000C` is clear and bit 1 is set (the link can send) |
 | 5 | the programmable timer `$600017` overflows |
 | 6 | ON goes down |
 | 7 | a protected write to low memory |
@@ -200,6 +201,10 @@ off while `$70001F` has bit 2 set and bit 1 clear.
 The programmable timer runs while bit 3 of `$600015` is set. Bits 5-4 make it
 advance every 1, 16, 128 or 8,192 ticks. It counts up to 0, raises level 5 there,
 and on the next advance starts again from the value last written to `$600017`.
+
+Bit 7 of `$70001D` flips every 192 ticks. Programs wait for it to change.
+`$60000D` always reads `$40`. Writing `$60001A` or `$60001B` also clears a
+pending interrupt 6 or 2.
 
 ### Sleep
 

@@ -1,6 +1,7 @@
 //! The calculator around the CPU.
 
 pub(crate) mod flash;
+pub(crate) mod keyboard;
 pub(crate) mod ports;
 pub(crate) mod timers;
 

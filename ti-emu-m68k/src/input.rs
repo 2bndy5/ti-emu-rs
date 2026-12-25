@@ -130,6 +130,15 @@ mod key_mask {
             const SPACE = 1 << 78;
             const EE = 1 << 79;
             const PIPE = 1 << 80;
+            const F6 = 1 << 81;
+            const F7 = 1 << 82;
+            const F8 = 1 << 83;
+            const SIN = 1 << 84;
+            const COS = 1 << 85;
+            const TAN = 1 << 86;
+            const LN = 1 << 87;
+            const THETA = 1 << 88;
+            const HAND = 1 << 89;
         }
     }
 }
@@ -384,7 +393,7 @@ const TI89_LAYOUT: [MatrixKey; 49] = [
     },
 ];
 
-const LARGE_LAYOUT: [MatrixKey; 69] = [
+const LARGE_LAYOUT: [MatrixKey; 77] = [
     MatrixKey {
         key: KeyMask::DOWN,
         row: 0,
@@ -406,7 +415,7 @@ const LARGE_LAYOUT: [MatrixKey; 69] = [
         col: 3,
     },
     MatrixKey {
-        key: KeyMask::HOME,
+        key: KeyMask::HAND,
         row: 0,
         col: 4,
     },
@@ -730,6 +739,46 @@ const LARGE_LAYOUT: [MatrixKey; 69] = [
         row: 9,
         col: 7,
     },
+    MatrixKey {
+        key: KeyMask::F8,
+        row: 1,
+        col: 3,
+    },
+    MatrixKey {
+        key: KeyMask::F7,
+        row: 3,
+        col: 3,
+    },
+    MatrixKey {
+        key: KeyMask::TAN,
+        row: 5,
+        col: 0,
+    },
+    MatrixKey {
+        key: KeyMask::COS,
+        row: 5,
+        col: 1,
+    },
+    MatrixKey {
+        key: KeyMask::SIN,
+        row: 5,
+        col: 2,
+    },
+    MatrixKey {
+        key: KeyMask::F6,
+        row: 5,
+        col: 3,
+    },
+    MatrixKey {
+        key: KeyMask::LN,
+        row: 6,
+        col: 2,
+    },
+    MatrixKey {
+        key: KeyMask::THETA,
+        row: 8,
+        col: 6,
+    },
 ];
 
 fn layout_for_model(model: CalculatorModel) -> &'static [MatrixKey] {
@@ -762,51 +811,55 @@ impl KeyMask {
 
 #[cfg(test)]
 mod tests {
+    use super::KeyMask;
     use crate::CalculatorModel;
 
-    use super::KeyMask;
+    /// The matrix in section 6.3 of the hardware guide, from bit 7 to bit 0.
+    const TI89: [&str; 7] = [
+        "ALPHA DIAMOND SHIFT SECOND RIGHT DOWN LEFT UP",
+        "F5 CLEAR POWER DIV MUL SUB ADD ENTER",
+        "F4 BACKSPACE T COMMA D9 D6 D3 NEGATE",
+        "F3 CATALOG Z RPAREN D8 D5 D2 DOT",
+        "F2 MODE Y LPAREN D7 D4 D1 D0",
+        "F1 HOME X EQUALS PIPE EE STO APPS",
+        "- - - - - - - ESC",
+    ];
+    const LARGE: [&str; 10] = [
+        "DOWN RIGHT UP LEFT HAND SHIFT DIAMOND SECOND",
+        "D3 D2 D1 F8 W S Z -",
+        "D6 D5 D4 F3 E D X -",
+        "D9 D8 D7 F7 R F C STO",
+        "COMMA RPAREN LPAREN F2 T G V SPACE",
+        "TAN COS SIN F6 Y H B DIV",
+        "P ENTER LN F1 U J N POWER",
+        "MUL APPS CLEAR F5 I K M EQUALS",
+        "- ESC MODE ADD O L THETA BACKSPACE",
+        "NEGATE DOT D0 F4 Q A ENTER SUB",
+    ];
 
     #[test]
-    fn keyboard_scan_maps_ti89_common_keys() {
-        let keys = KeyMask::F1 | KeyMask::D9 | KeyMask::ENTER | KeyMask::SECOND;
-        let scan = keys.to_keyboard_scan(CalculatorModel::Ti89);
-
-        assert_eq!(scan.row(0), Some(0b0001_0000));
-        assert_eq!(scan.row(1), Some(0b0000_0001));
-        assert_eq!(scan.row(2), Some(0b0000_1000));
-        assert_eq!(scan.row(5), Some(0b1000_0000));
-    }
-
-    #[test]
-    fn keyboard_scan_maps_ti92_letter_keys() {
-        let keys = KeyMask::Q | KeyMask::A | KeyMask::Z;
-        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92Plus);
-
-        assert_eq!(scan.row(1), Some(0b0000_0010));
-        assert_eq!(scan.row(9), Some(0b0000_1100));
-    }
-
-    #[test]
-    fn keyboard_scan_matches_ti92_reference_row0_cluster() {
-        let keys = KeyMask::DOWN
-            | KeyMask::RIGHT
-            | KeyMask::UP
-            | KeyMask::LEFT
-            | KeyMask::HOME
-            | KeyMask::SHIFT
-            | KeyMask::DIAMOND
-            | KeyMask::SECOND;
-        let scan = keys.to_keyboard_scan(CalculatorModel::Ti92Plus);
-
-        assert_eq!(scan.row(0), Some(0xff));
-    }
-
-    #[test]
-    fn keyboard_scan_excludes_on_key_from_matrix_for_ti92_family() {
-        let scan_ti92_plus = KeyMask::ON.to_keyboard_scan(CalculatorModel::Ti92Plus);
-        let scan_v200 = KeyMask::ON.to_keyboard_scan(CalculatorModel::TiV200);
-
-        assert_eq!(scan_ti92_plus.rows(), [0; 10]);
-        assert_eq!(scan_v200.rows(), [0; 10]);
+    fn the_tables_match_the_hardware_guide() {
+        for (model, matrix) in [
+            (CalculatorModel::Ti89, &TI89[..]),
+            (CalculatorModel::Ti89Ti, &TI89[..]),
+            (CalculatorModel::Ti92Plus, &LARGE[..]),
+            (CalculatorModel::TiV200, &LARGE[..]),
+        ] {
+            for (name, key) in KeyMask::all().iter_names() {
+                let mut expected = [0; 10];
+                for (row, keys) in matrix.iter().enumerate() {
+                    for (column, key) in keys.split(' ').enumerate() {
+                        if key == name {
+                            expected[row] |= 0x80 >> column;
+                        }
+                    }
+                }
+                assert_eq!(
+                    key.to_keyboard_scan(model).rows(),
+                    expected,
+                    "{name} on {model}"
+                );
+            }
+        }
     }
 }

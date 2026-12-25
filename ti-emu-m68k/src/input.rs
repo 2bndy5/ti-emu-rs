@@ -383,7 +383,7 @@ const TI89_LAYOUT: [MatrixKey; 49] = [
     },
 ];
 
-const LARGE_LAYOUT: [MatrixKey; 77] = [
+const LARGE_LAYOUT: [MatrixKey; 76] = [
     MatrixKey {
         key: KeyMask::DOWN,
         row: 0,
@@ -588,11 +588,6 @@ const LARGE_LAYOUT: [MatrixKey; 77] = [
         key: KeyMask::P,
         row: 6,
         col: 0,
-    },
-    MatrixKey {
-        key: KeyMask::ENTER,
-        row: 6,
-        col: 1,
     },
     MatrixKey {
         key: KeyMask::F1,
@@ -814,6 +809,8 @@ mod tests {
         "F1 HOME X EQUALS PIPE EE STO APPS",
         "- - - - - - - ESC",
     ];
+    // The guide has a second ENTER in row 6, column 1. TI's systems ignore both
+    // together, so only one is in the table.
     const LARGE: [&str; 10] = [
         "DOWN RIGHT UP LEFT HAND SHIFT DIAMOND SECOND",
         "D3 D2 D1 F8 W S Z -",
@@ -821,7 +818,7 @@ mod tests {
         "D9 D8 D7 F7 R F C STO",
         "COMMA RPAREN LPAREN F2 T G V SPACE",
         "TAN COS SIN F6 Y H B DIV",
-        "P ENTER LN F1 U J N POWER",
+        "P - LN F1 U J N POWER",
         "MUL APPS CLEAR F5 I K M EQUALS",
         "- ESC MODE ADD O L THETA BACKSPACE",
         "NEGATE DOT D0 F4 Q A ENTER SUB",
@@ -849,6 +846,17 @@ mod tests {
                     expected,
                     "{name} on {model}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_is_one_switch() {
+        for model in CalculatorModel::ALL {
+            for (name, key) in KeyMask::all().iter_names() {
+                let rows = key.to_keyboard_scan(model).rows();
+                let switches: u32 = rows.iter().map(|row| row.count_ones()).sum();
+                assert!(switches <= 1, "{name} on {model}");
             }
         }
     }

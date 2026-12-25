@@ -9,10 +9,10 @@ use m68k_emu::{CpuState, M68k, M68kDebugger, NullDebugger, Registers, RunState, 
 /// and never looks at the computer's clock. The same calls always give the same
 /// result.
 pub struct Calculator<D: M68kDebugger = NullDebugger> {
-    cpu: M68k<Machine, D>,
+    pub(crate) cpu: M68k<Machine, D>,
     display: DisplayBuffer,
     /// How many clocks the last runs were too long.
-    overshoot: u64,
+    pub(crate) overshoot: u64,
 }
 
 impl<D: M68kDebugger> core::fmt::Debug for Calculator<D> {
@@ -91,11 +91,13 @@ impl<D: M68kDebugger> Calculator<D> {
         cpu.set_state(state);
         cpu.jump_to(pc);
         let screen = model.display_geometry();
-        Self {
+        let mut calc = Self {
             cpu,
             display: DisplayBuffer::new(screen.width, screen.height),
             overshoot: 0,
-        }
+        };
+        calc.finish_run();
+        calc
     }
 
     /// Which calculator this is.
@@ -117,7 +119,7 @@ impl<D: M68kDebugger> Calculator<D> {
             self.advance_to(end);
         }
         self.overshoot += self.clock() - end;
-        self.draw();
+        self.finish_run();
         self.clock() - start
     }
 
@@ -126,23 +128,30 @@ impl<D: M68kDebugger> Calculator<D> {
     pub fn step(&mut self) -> u64 {
         let start = self.clock();
         self.advance_to(start + crate::machine::TICK);
-        self.draw();
+        self.finish_run();
         self.clock() - start
     }
 
     /// Runs one instruction, or sleeps until `end` at most.
     fn advance_to(&mut self, end: u64) {
-        let clock = self.clock();
-        let machine = &mut self.cpu.bus;
-        if machine.asleep {
-            machine.advance(clock);
-            machine.sleep_until(end);
+        if self.cpu.bus.asleep {
+            let clock = self.clock();
+            self.cpu.bus.advance(clock);
+            self.cpu.bus.sleep_until(end);
         } else {
             self.cpu.step();
         }
     }
 
-    fn draw(&mut self) {
+    /// Brings the devices up to the CPU's time, and draws the screen.
+    fn finish_run(&mut self) {
+        let clock = self.clock();
+        self.cpu.bus.advance(clock);
+        self.draw();
+    }
+
+    /// Draws the screen again.
+    pub(crate) fn draw(&mut self) {
         let machine = &self.cpu.bus;
         screen::draw(&machine.ram, &machine.ports, &mut self.display);
     }
@@ -161,7 +170,7 @@ impl<D: M68kDebugger> Calculator<D> {
 
     /// Releases keys.
     ///
-    /// The calculator sees each key down for 50 ms or more of its time, even if
+    /// The calculator sees each key down for 60 ms or more of its time, even if
     /// it is released sooner.
     pub fn release(&mut self, keys: KeyMask) {
         self.cpu.bus.keyboard.release(keys);

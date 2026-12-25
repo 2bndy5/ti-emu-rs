@@ -81,3 +81,24 @@ fn ti_os_starts_on_the_voyage_200() {
     assert_ne!(calc.run_state(), RunState::Halted);
     assert!(picture(&calc).matches('#').count() > 500);
 }
+
+#[test]
+fn fast_typing_loses_no_key() {
+    let mut calc = pedrom(CalculatorModel::Ti89);
+    seconds(&mut calc, 5.0);
+    let start = calc.save_state();
+    // PedroM can sleep for 52 ms between two looks at the keys, so whether it
+    // sees a short press depends on when that comes.
+    for delay in 0..14 {
+        calc.load_state(&start).unwrap();
+        seconds(&mut calc, f64::from(delay) * 0.007);
+        type_keys(&mut calc, &CALCULATION);
+        seconds(&mut calc, 1.0);
+        let screen = picture(&calc);
+        let result = include_str!("screens/pedrom-ti89-182.txt").lines();
+        // The cursor below the result blinks.
+        for (line, expected) in screen.lines().zip(result).take(30) {
+            assert_eq!(line, expected, "after {delay} times 7 ms");
+        }
+    }
+}

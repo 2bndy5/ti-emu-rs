@@ -1,11 +1,13 @@
 //! The keys, and how long they stay down.
 
-use crate::{CalculatorModel, KeyMask};
+use crate::state::{LAST_CLOCK, Reader, Saved, ensure};
+use crate::{CalculatorModel, Error, KeyMask};
 use std::collections::VecDeque;
 
-/// A key stays down and up for at least this long, which is 50 ms. A system
-/// could miss a shorter press, such as one within a frame of an app.
-pub(crate) const KEY_CLOCKS: u64 = super::CLOCKS_PER_SECOND / 20;
+/// A key stays down and up for at least this long, which is 60 ms. A system
+/// can miss a shorter press: PedroM looks at the keys only every 52 ms while it
+/// waits for one.
+pub(crate) const KEY_CLOCKS: u64 = super::CLOCKS_PER_SECOND / 100 * 6;
 
 /// While this many changes wait, no new press is accepted.
 const FULL: usize = 64;
@@ -113,6 +115,44 @@ impl Keyboard {
     }
 }
 
+fn load_keys(from: &mut Reader<'_>) -> Result<KeyMask, Error> {
+    let keys = u128::from_be_bytes(from.array()?);
+    KeyMask::from_bits(keys).ok_or(Error::InvalidState("it is damaged"))
+}
+
+impl Saved for Keyboard {
+    fn save(&self, out: &mut Vec<u8>) {
+        out.extend(self.down.bits().to_be_bytes());
+        out.extend(self.wanted.bits().to_be_bytes());
+        out.extend(self.settled_at.iter().flat_map(|time| time.to_be_bytes()));
+        // There are fewer than 256: less than FULL, then a press and a release
+        // of every key.
+        out.push(self.queue.len() as u8);
+        out.extend(
+            self.queue
+                .iter()
+                .flat_map(|change| [change.key, change.is_down.into()]),
+        );
+    }
+
+    fn load(&mut self, from: &mut Reader<'_>) -> Result<(), Error> {
+        self.down = load_keys(from)?;
+        self.wanted = load_keys(from)?;
+        for time in &mut self.settled_at {
+            *time = from.u64(LAST_CLOCK)?;
+        }
+        let count = usize::from(from.u8()?);
+        self.queue.clear();
+        for _ in 0..count {
+            let key = from.u8()?;
+            ensure(u32::from(key) < KeyMask::all().bits().count_ones())?;
+            let is_down = from.bool()?;
+            self.queue.push_back(Change { key, is_down });
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{KEY_CLOCKS, Keyboard};
@@ -132,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_within_one_frame_stays_down_for_50_ms() {
+    fn a_tap_within_one_frame_stays_down_for_60_ms() {
         let mut keyboard = keyboard();
         keyboard.press(KeyMask::ENTER);
         keyboard.release(KeyMask::ENTER);

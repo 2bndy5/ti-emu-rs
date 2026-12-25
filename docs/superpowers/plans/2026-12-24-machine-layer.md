@@ -35,7 +35,7 @@
 - **Interrupt 4** is raised on each tick while bit 6 of `$60000C` is clear and bit 1 is set (link on, "transmitter empty" asked for). `$60000D` always reads `$40`. The probe needed no more.
 - **`$70001D` bit 7** flips every 192 ticks. Programs wait for it to change, so a constant value would hang them.
 - **Writing `$60001A` or `$60001B`** also clears pending interrupt 6 or 2, as the hardware guide says.
-- **Key changes are a queue.** Each change of a key waits until 50 ms after that key's last change, and later changes wait behind it. This gives the minimum press time and keeps fast typing in order.
+- **Key changes are a queue.** Each change of a key waits until 60 ms after that key's last change, and later changes wait behind it. This gives the minimum press time and keeps fast typing in order.
 - **`run` makes up for overshoot.** The last instruction of a call may end late; the next call runs that much less. So many short calls equal one long call.
 - The tick number is not stored. It is machine time divided by 732.
 - `$700014`, the slow clock of hardware 2, is a plain port for now.
@@ -287,7 +287,7 @@ impl Timers {
 **Interfaces — consumes** `KeyMask::to_keyboard_scan(self, model) -> KeyboardScan`, `KeyboardScan::rows()`. **Produces:**
 
 ```rust
-pub(crate) const KEY_CLOCKS: u64 = 600_000;            // 50 ms
+pub(crate) const KEY_CLOCKS: u64 = 720_000;            // 60 ms
 pub(crate) struct Keyboard { /* model, keys down, queue, time of each key's last change */ }
 impl Keyboard {
     pub fn new(model: CalculatorModel) -> Self;
@@ -310,10 +310,10 @@ New keys in `KeyMask`: `F6`, `F7`, `F8`, `SIN`, `COS`, `TAN`, `LN`, `THETA`, `HA
 ```rust
 #[test] fn the_tables_match_the_hardware_guide()
 // for each named key: rows() of that key alone == 1 << bit in its row. ENTER of the larger models has rows 6 and 9.
-#[test] fn a_tap_within_one_frame_stays_down_for_50_ms()
-// press, release, advance(0) → down, returns 1 << 2; advance(599_999) → down; advance(600_000) → up, returns 0
+#[test] fn a_tap_within_one_frame_stays_down_for_60_ms()
+// press, release, advance(0) → down, returns 1 << 2; advance(719_999) → down; advance(720_000) → up, returns 0
 #[test] fn the_same_key_twice_gives_two_presses()
-// press, release, press, release at 0: advance to 0, 600_000, 1_200_000, 1_800_000 → down, up, down, up
+// press, release, press, release at 0: advance to 0, 720_000, 1_440_000, 2_160_000 → down, up, down, up
 #[test] fn holding_a_key_does_not_repeat_it()                  // two presses, one interrupt
 #[test] fn hidden_rows_read_as_released()
 // ENTER on Ti89: columns(!(1 << 1)) == 0xFE, columns(0xFFFF) == 0xFF

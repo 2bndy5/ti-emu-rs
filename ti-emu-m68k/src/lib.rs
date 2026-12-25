@@ -14,6 +14,7 @@ mod input;
 mod machine;
 mod model;
 mod rom;
+mod state;
 
 pub use m68k_emu;
 

@@ -217,7 +217,8 @@ to change.
 ### Keyboard
 
 `press` and `release` take effect at once, but a key stays down for at least
-50 ms of calculator time. Otherwise a click shorter than one GUI frame is lost.
+60 ms of calculator time. Otherwise a click shorter than one GUI frame is lost.
+(50 ms was too short: PedroM looks at the keys only every 52 ms while it waits.)
 The key tables in `input.rs` stay. The TI-89 table already matches TiEmu's. The
 larger one gets a test against the hardware guide's matrix, and the missing TI-92 Plus and Voyage 200 keys (F6 to F8, hand, theta) are added.
 

@@ -1,6 +1,8 @@
 //! The memory-mapped ports, apart from those of the timer and the keyboard.
 
 use super::CLOCKS_PER_SECOND;
+use crate::Error;
+use crate::state::{LAST_CLOCK, Reader, Saved};
 
 /// What a port or address reads that holds nothing.
 pub(crate) const NOTHING: u8 = 0x14;
@@ -149,6 +151,30 @@ impl Ports {
     /// Whether timers and keys can interrupt the CPU at all.
     pub fn interrupts_allowed(&self) -> bool {
         self.io2[0x1F] & 6 != 4
+    }
+}
+
+impl Saved for Ports {
+    fn save(&self, out: &mut Vec<u8>) {
+        out.extend(self.io1);
+        out.extend(self.io2);
+        out.extend(self.io3);
+        out.extend([self.screen_on, self.clock.runs].map(u8::from));
+        out.extend(self.clock.set_to.to_be_bytes());
+        out.extend(self.clock.set_at.to_be_bytes());
+    }
+
+    fn load(&mut self, from: &mut Reader<'_>) -> Result<(), Error> {
+        self.io1 = from.array()?;
+        self.io2 = from.array()?;
+        self.io3 = from.array()?;
+        self.screen_on = from.bool()?;
+        self.clock = Clock {
+            runs: from.bool()?,
+            set_to: from.u64(LAST_CLOCK)?,
+            set_at: from.u64(LAST_CLOCK)?,
+        };
+        Ok(())
     }
 }
 

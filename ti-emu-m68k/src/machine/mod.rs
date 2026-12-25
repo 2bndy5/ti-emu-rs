@@ -6,7 +6,8 @@ pub(crate) mod ports;
 pub(crate) mod screen;
 pub(crate) mod timers;
 
-use crate::CalculatorModel;
+use crate::state::{LAST_CLOCK, Reader, Saved};
+use crate::{CalculatorModel, Error};
 use flash::Flash;
 use keyboard::Keyboard;
 use m68k_emu::{Access, Acknowledge, BusFault, Lanes, M68kBus, Reply, Wait};
@@ -207,6 +208,30 @@ impl Machine {
             self.advance(end.min(self.next_tick()));
             self.slept += self.now - start;
         }
+    }
+}
+
+impl Saved for Machine {
+    fn save(&self, out: &mut Vec<u8>) {
+        out.extend(&self.ram);
+        self.flash.save(out);
+        self.ports.save(out);
+        self.keyboard.save(out);
+        out.extend([self.timers.counter, self.pending, self.asleep.into()]);
+        // `now` is not saved, since it is the CPU's clock plus this.
+        out.extend(self.slept.to_be_bytes());
+    }
+
+    fn load(&mut self, from: &mut Reader<'_>) -> Result<(), Error> {
+        self.ram = from.bytes(RAM_SIZE)?.to_vec();
+        self.flash.load(from)?;
+        self.ports.load(from)?;
+        self.keyboard.load(from)?;
+        self.timers.counter = from.u8()?;
+        self.pending = from.u8()?;
+        self.asleep = from.bool()?;
+        self.slept = from.u64(LAST_CLOCK)?;
+        Ok(())
     }
 }
 

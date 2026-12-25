@@ -1,5 +1,8 @@
 //! The flash chip: memory that keeps its contents, and is changed by commands.
 
+use crate::Error;
+use crate::state::{Reader, Saved, ensure};
+
 /// An erase fills this many bytes.
 const BLOCK: usize = 0x1_0000;
 
@@ -108,6 +111,36 @@ impl Flash {
             }
             (phase, _) => phase,
         };
+    }
+}
+
+impl Saved for Flash {
+    fn save(&self, out: &mut Vec<u8>) {
+        out.extend(&self.bytes);
+        let (phase, left) = match self.phase {
+            Phase::Ready => (0, 0),
+            Phase::ProgramSetup => (1, 0),
+            Phase::Program(left) => (2, left),
+            Phase::EraseSetup => (3, 0),
+            Phase::Identify => (4, 0),
+        };
+        out.extend([phase, left, self.shows_status.into()]);
+    }
+
+    fn load(&mut self, from: &mut Reader<'_>) -> Result<(), Error> {
+        self.bytes = from.bytes(self.bytes.len())?.to_vec();
+        let [phase, left] = from.array()?;
+        ensure(left <= 2)?;
+        self.phase = match phase {
+            0 => Phase::Ready,
+            1 => Phase::ProgramSetup,
+            2 => Phase::Program(left),
+            3 => Phase::EraseSetup,
+            4 => Phase::Identify,
+            _ => return Err(Error::InvalidState("it is damaged")),
+        };
+        self.shows_status = from.bool()?;
+        Ok(())
     }
 }
 

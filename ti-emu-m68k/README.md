@@ -51,6 +51,9 @@ What a program or an app can notice:
 - The TI-92, TI-92 Plus and Voyage 200 have more than one ENTER key.
   `KeyMask::ENTER` is one of them, and the others cannot be pressed.
 
+`Calculator::modifier` knows the marks of TI's systems and of PedroM on both
+TI-89 models only.
+
 What to know about files:
 
 - A ROM for the original TI-92 has exactly 1 MB, with the first stack pointer and

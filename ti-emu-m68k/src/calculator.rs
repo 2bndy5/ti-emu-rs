@@ -1,6 +1,6 @@
 use crate::machine::{Machine, screen};
 use crate::rom::find_start;
-use crate::{CalculatorModel, DisplayBuffer, Error, KeyMask, RomImage};
+use crate::{CalculatorModel, DisplayBuffer, Error, KeyMask, Modifier, RomImage, status};
 use m68k_emu::{CpuState, M68k, M68kDebugger, NullDebugger, Registers, RunState, StatusRegister};
 
 /// A calculator that runs its operating system.
@@ -193,6 +193,17 @@ impl<D: M68kDebugger> Calculator<D> {
     #[must_use]
     pub const fn display(&self) -> &DisplayBuffer {
         &self.display
+    }
+
+    /// Which modifier key is active, as the system shows it on its status line.
+    ///
+    /// A system can turn one on by itself, so counting key presses would not do.
+    /// `None` also if the mark is not known, which goes for games, for systems
+    /// other than TI's and PedroM, and for all models but the TI-89 and the
+    /// TI-89 Titanium.
+    #[must_use]
+    pub fn modifier(&self) -> Option<Modifier> {
+        status::modifier(&self.display)
     }
 
     /// Presses keys. They stay down until [`release`](Self::release).

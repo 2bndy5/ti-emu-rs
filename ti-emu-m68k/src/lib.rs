@@ -15,6 +15,7 @@ mod machine;
 mod model;
 mod rom;
 mod state;
+mod status;
 
 pub use m68k_emu;
 
@@ -24,3 +25,4 @@ pub use error::Error;
 pub use input::KeyMask;
 pub use model::CalculatorModel;
 pub use rom::RomImage;
+pub use status::Modifier;

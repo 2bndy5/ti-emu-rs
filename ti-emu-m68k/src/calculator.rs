@@ -1,6 +1,6 @@
-use crate::machine::Machine;
+use crate::machine::{Machine, screen};
 use crate::rom::find_start;
-use crate::{CalculatorModel, Error, KeyMask, RomImage};
+use crate::{CalculatorModel, DisplayBuffer, Error, KeyMask, RomImage};
 use m68k_emu::{CpuState, M68k, M68kDebugger, NullDebugger, Registers, RunState, StatusRegister};
 
 /// A calculator that runs its operating system.
@@ -10,6 +10,7 @@ use m68k_emu::{CpuState, M68k, M68kDebugger, NullDebugger, Registers, RunState, 
 /// result.
 pub struct Calculator<D: M68kDebugger = NullDebugger> {
     cpu: M68k<Machine, D>,
+    display: DisplayBuffer,
     /// How many clocks the last runs were too long.
     overshoot: u64,
 }
@@ -89,7 +90,12 @@ impl<D: M68kDebugger> Calculator<D> {
         state.registers.set_ssp(stack);
         cpu.set_state(state);
         cpu.jump_to(pc);
-        Self { cpu, overshoot: 0 }
+        let screen = model.display_geometry();
+        Self {
+            cpu,
+            display: DisplayBuffer::new(screen.width, screen.height),
+            overshoot: 0,
+        }
     }
 
     /// Which calculator this is.
@@ -111,6 +117,7 @@ impl<D: M68kDebugger> Calculator<D> {
             self.advance_to(end);
         }
         self.overshoot += self.clock() - end;
+        self.draw();
         self.clock() - start
     }
 
@@ -119,6 +126,7 @@ impl<D: M68kDebugger> Calculator<D> {
     pub fn step(&mut self) -> u64 {
         let start = self.clock();
         self.advance_to(start + crate::machine::TICK);
+        self.draw();
         self.clock() - start
     }
 
@@ -132,6 +140,18 @@ impl<D: M68kDebugger> Calculator<D> {
         } else {
             self.cpu.step();
         }
+    }
+
+    fn draw(&mut self) {
+        let machine = &self.cpu.bus;
+        screen::draw(&machine.ram, &machine.ports, &mut self.display);
+    }
+
+    /// The screen at the end of the last run or step. A pixel is 0 or, where it
+    /// is dark, 255.
+    #[must_use]
+    pub const fn display(&self) -> &DisplayBuffer {
+        &self.display
     }
 
     /// Presses keys. They stay down until [`release`](Self::release).

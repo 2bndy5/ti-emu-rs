@@ -1,5 +1,5 @@
 use crate::debugger::Debugger;
-use crate::keys::{buttons, clocks_for, key_of_char, key_of_key};
+use crate::keys::{buttons, clocks_for, key_of_key, typed_keys};
 use egui::{Color32, ColorImage, Event, Sense, TextureHandle, TextureOptions, Vec2};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ti_emu_m68k::{Calculator, KeyMask};
@@ -11,6 +11,8 @@ pub struct App {
     /// The calculator, or why there is none.
     calculator: Result<Calculator, String>,
     debugger: Debugger,
+    /// Whether the calculator's clock was set, after its system had started.
+    has_time: bool,
     texture: Option<TextureHandle>,
     scale: f32,
     last_frame: Instant,
@@ -21,14 +23,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(mut calculator: Result<Calculator, String>) -> Self {
-        match &mut calculator {
-            Ok(calculator) => calculator.set_time(seconds_since_1997()),
-            Err(error) => log::error!("{error}"),
+    pub fn new(calculator: Result<Calculator, String>) -> Self {
+        if let Err(error) = &calculator {
+            log::error!("{error}");
         }
         Self {
             calculator,
             debugger: Debugger::default(),
+            has_time: false,
             texture: None,
             scale: 2.0,
             last_frame: Instant::now(),
@@ -53,14 +55,12 @@ fn read_keyboard(ui: &egui::Ui, calculator: &mut Calculator, held: &mut KeyMask)
         return;
     }
     ui.input(|input| {
+        for key in typed_keys(&input.events) {
+            calculator.press(key);
+            calculator.release(key);
+        }
         for event in &input.events {
             match event {
-                Event::Text(text) => {
-                    for key in text.chars().filter_map(key_of_char) {
-                        calculator.press(key);
-                        calculator.release(key);
-                    }
-                }
                 Event::Key { key, pressed, .. } => {
                     let Some(key) = key_of_key(*key) else {
                         continue;
@@ -139,10 +139,18 @@ impl eframe::App for App {
         if !self.debugger.is_paused {
             calculator.run(clocks_for(elapsed));
         }
+        if !self.has_time && calculator.is_asleep() {
+            calculator.set_time(seconds_since_1997());
+            self.has_time = true;
+        }
 
         egui::Panel::left("debugger")
             .default_size(490.0)
-            .show_inside(ui, |ui| self.debugger.show(ui, calculator));
+            .show_inside(ui, |ui| {
+                if self.debugger.show(ui, calculator) {
+                    self.has_time = false;
+                }
+            });
         egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(calculator.model().to_string());

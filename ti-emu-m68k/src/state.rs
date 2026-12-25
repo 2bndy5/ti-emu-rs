@@ -30,6 +30,10 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    pub fn new(rest: &'a [u8]) -> Self {
+        Self { rest }
+    }
+
     pub fn bytes(&mut self, count: usize) -> Result<&'a [u8], Error> {
         let (bytes, rest) = self.rest.split_at_checked(count).ok_or(DAMAGED)?;
         self.rest = rest;
@@ -51,6 +55,10 @@ impl<'a> Reader<'a> {
             1 => Ok(true),
             _ => Err(DAMAGED),
         }
+    }
+
+    pub fn u16(&mut self) -> Result<u16, Error> {
+        Ok(u16::from_be_bytes(self.array()?))
     }
 
     /// A number that is not above `limit`.
@@ -119,9 +127,7 @@ impl<D: M68kDebugger> Calculator<D> {
             .ok_or(DAMAGED)?;
         ensure(checksum(contents) == sum)?;
 
-        let mut reader = Reader {
-            rest: contents.get(TAG.len() + 1..).ok_or(DAMAGED)?,
-        };
+        let mut reader = Reader::new(contents.get(TAG.len() + 1..).ok_or(DAMAGED)?);
         if reader.u8()? != model_number(model) {
             return Err(Error::InvalidState("it is from another model"));
         }
@@ -208,7 +214,7 @@ mod tests {
     #[test]
     fn the_longest_queue_of_keys_is_kept() {
         let mut calc = calculator();
-        for _ in 0..31 {
+        for _ in 0..511 {
             calc.press(KeyMask::ENTER);
             calc.release(KeyMask::ENTER);
         }

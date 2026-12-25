@@ -82,22 +82,45 @@ impl<D: M68kDebugger> Calculator<D> {
         pc: u32,
         debugger: D,
     ) -> Self {
-        let mut cpu = M68k::with_debugger(Machine::new(model, flash), debugger);
+        let screen = model.display_geometry();
+        let mut calc = Self {
+            cpu: M68k::with_debugger(Machine::new(model, flash), debugger),
+            display: DisplayBuffer::new(screen.width, screen.height),
+            overshoot: 0,
+        };
+        calc.start(stack, pc);
+        calc
+    }
+
+    /// Starts the CPU of a new machine.
+    fn start(&mut self, stack: u32, pc: u32) {
         let mut state = CpuState::default();
         state
             .registers
             .set_status(StatusRegister::from_bits(0x2700));
         state.registers.set_ssp(stack);
-        cpu.set_state(state);
-        cpu.jump_to(pc);
-        let screen = model.display_geometry();
-        let mut calc = Self {
-            cpu,
-            display: DisplayBuffer::new(screen.width, screen.height),
-            overshoot: 0,
-        };
-        calc.finish_run();
-        calc
+        self.cpu.set_state(state);
+        self.cpu.jump_to(pc);
+        self.overshoot = 0;
+        self.finish_run();
+    }
+
+    /// Takes the batteries out and puts them back. This helps when a program
+    /// has crashed the calculator.
+    ///
+    /// Only the flash keeps its contents. The time starts again at 0, and no key
+    /// is down.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::DamagedRom`] if there is no system in the flash any more, and
+    /// then nothing has changed.
+    pub fn reset(&mut self) -> Result<(), Error> {
+        let flash = self.cpu.bus.flash.bytes();
+        let start = find_start(flash).ok_or(Error::DamagedRom)?;
+        self.cpu.bus = Machine::new(self.model(), flash.to_vec());
+        self.start(start.stack, start.pc);
+        Ok(())
     }
 
     /// Which calculator this is.
@@ -164,8 +187,12 @@ impl<D: M68kDebugger> Calculator<D> {
     }
 
     /// Presses keys. They stay down until [`release`](Self::release).
-    pub fn press(&mut self, keys: KeyMask) {
-        self.cpu.bus.keyboard.press(keys);
+    ///
+    /// Keys wait until the calculator has seen the ones before, about 16 in a
+    /// second. Returns `false`, and presses nothing, if 500 or more of them
+    /// wait. Then run the calculator and try again.
+    pub fn press(&mut self, keys: KeyMask) -> bool {
+        self.cpu.bus.keyboard.press(keys)
     }
 
     /// Releases keys.
@@ -178,7 +205,9 @@ impl<D: M68kDebugger> Calculator<D> {
 
     /// Sets the clock of the Titanium, in seconds since the start of 1997.
     ///
-    /// The other models have none.
+    /// The other models have none. TI's system sets the clock to 0 when it
+    /// starts, so call this when the calculator [sleeps](Self::is_asleep) for the
+    /// first time.
     pub fn set_time(&mut self, seconds_since_1997: u32) {
         let now = self.clock();
         self.cpu.bus.ports.set_time(seconds_since_1997, now);
@@ -447,5 +476,36 @@ mod tests {
         assert_eq!((registers.pc(), registers.ssp()), (0x81_2188, 0x4C00));
         assert_eq!(registers.status(), StatusRegister::from_bits(0x2700));
         assert_eq!(calc.run_state(), RunState::Running);
+    }
+
+    #[test]
+    fn a_reset_revives_a_crashed_calculator_and_keeps_its_flash() {
+        let rom = include_bytes!("../tests/roms/pedrom89.tib");
+        let mut calc = Calculator::with_model(RomImage::from_bytes(rom).unwrap(), Ti89).unwrap();
+        poke(&mut calc, 0x3F_0000, &[0xFFFF]);
+        for word in [0x5050, 0x1010, 0x1234, 0x2020] {
+            poke(&mut calc, 0x3F_0000, &[word]);
+        }
+        poke(&mut calc, 0x2000, &[0xABCD]);
+        calc.press(KeyMask::ENTER);
+        let mut state = calc.cpu.state();
+        state.run_state = RunState::Halted;
+        calc.cpu.set_state(state);
+        calc.run(1_000);
+
+        calc.reset().unwrap();
+        assert_eq!(calc.run_state(), RunState::Running);
+        assert_eq!((calc.registers().pc(), calc.peek(0x2000)), (0x21_2188, 0));
+        assert_eq!(calc.peek(0x3F_0000), 0x12);
+        assert_eq!(calc.peek(0x60_001B), 0xFF);
+        calc.run(1_000_000);
+        assert_eq!(calc.run_state(), RunState::Running);
+    }
+
+    #[test]
+    fn a_reset_without_a_system_changes_nothing() {
+        let mut calc = program(Ti89, &[0x60FE]);
+        assert_eq!(calc.reset(), Err(Error::DamagedRom));
+        assert_eq!(calc.registers().pc(), CODE);
     }
 }

@@ -12,6 +12,16 @@ pub enum Error {
     #[error("this is not a calculator ROM")]
     NotARom,
 
+    /// The file is for a calculator that cannot be emulated, such as the TI-83
+    /// Plus or the original TI-92.
+    #[error("this is for a calculator that cannot be emulated")]
+    UnsupportedCalculator,
+
+    /// The file is for the right calculator, but is an application or another
+    /// addition to its system.
+    #[error("this is not an operating system, but something to add to one")]
+    NotASystem,
+
     /// The file is a calculator's system, but a part of it is missing or wrong.
     #[error("this ROM is damaged or incomplete")]
     DamagedRom,

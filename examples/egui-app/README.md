@@ -32,6 +32,7 @@ Click the buttons, or type. Characters go to the key with the same label, and:
 ## Debugger
 
 - Pause, resume, and step by one instruction
+- Reset, which keeps only the flash, as taking out the batteries does
 - CPU registers
 - Memory (up to 256 bytes)
 

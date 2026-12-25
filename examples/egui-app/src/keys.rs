@@ -1,6 +1,6 @@
 //! Which key of the calculator each key of the computer is.
 
-use egui::Key;
+use egui::{Event, Key};
 use std::time::Duration;
 use ti_emu_m68k::{CalculatorModel, KeyMask};
 
@@ -35,6 +35,22 @@ pub fn key_of_char(character: char) -> Option<KeyMask> {
         'A'..='Z' => KeyMask::from_name(&name.to_string())?,
         _ => return None,
     })
+}
+
+/// The keys for the characters typed in a frame.
+///
+/// A held key repeats faster than the calculator can follow, so it counts once.
+pub fn typed_keys(events: &[Event]) -> impl Iterator<Item = KeyMask> + '_ {
+    let mut repeats = false;
+    let texts = events.iter().filter_map(move |event| match event {
+        Event::Key { repeat, .. } => {
+            repeats = *repeat;
+            None
+        }
+        Event::Text(text) if !repeats => Some(text),
+        _ => None,
+    });
+    texts.flat_map(|text| text.chars().filter_map(key_of_char))
 }
 
 /// The key for a key that types nothing.
@@ -298,5 +314,28 @@ mod tests {
             let different: HashSet<_> = keys.iter().map(|(_, key)| *key).collect();
             assert_eq!((keys.len(), different.len()), (count, count), "{model}");
         }
+    }
+
+    #[test]
+    fn a_held_character_is_typed_once() {
+        let key = |repeat| Event::Key {
+            key: Key::Num1,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let text = || Event::Text("1".into());
+        let typed = |events: &[Event]| typed_keys(events).collect::<Vec<_>>();
+        assert_eq!(typed(&[key(false), text()]), [KeyMask::D1]);
+        assert_eq!(typed(&[key(true), text(), key(true), text()]), []);
+        assert_eq!(
+            typed(&[key(true), text(), key(false), text()]),
+            [KeyMask::D1]
+        );
+        assert_eq!(
+            typed(&[Event::Text("12".into())]),
+            [KeyMask::D1, KeyMask::D2]
+        );
     }
 }

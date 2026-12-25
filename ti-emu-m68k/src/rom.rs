@@ -8,6 +8,8 @@ const TAG: &[u8; 8] = b"**TIFL**";
 const NAME: usize = 0x10;
 /// Where a record has the kind of calculator.
 const DEVICE: usize = 0x30;
+/// Where a record has the kind of its data.
+const DATA_TYPE: usize = 0x31;
 /// Where a record has the size of its data. Unlike all else, it is little-endian.
 const SIZE: usize = 0x4A;
 /// Where a record's data starts.
@@ -49,12 +51,13 @@ impl RomImage {
     ///
     /// # Errors
     ///
-    /// [`Error::NotARom`], [`Error::DamagedRom`] or [`Error::RomTooLarge`].
+    /// An error that says what else the file is, or what is wrong with it.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.starts_with(TAG) {
             let record = system_record(bytes).ok_or(Error::DamagedRom)?;
-            let start = start_of(record.data).ok_or(Error::DamagedRom)?;
-            let fits = model_at(start.pc).ok_or(Error::DamagedRom)?;
+            let fits = start_of(record.data)
+                .and_then(|start| model_at(start.pc))
+                .ok_or_else(|| record.error())?;
             let model = match (fits, record.device) {
                 (CalculatorModel::Ti89, 0x98) => Some(fits),
                 (CalculatorModel::Ti89, 0x88) => Some(CalculatorModel::TiV200),
@@ -68,7 +71,7 @@ impl RomImage {
                 fits,
             });
         }
-        if bytes.len() > LARGEST_FLASH {
+        if bytes.len() > LARGEST_FLASH && find_start(bytes).is_some() {
             return Err(Error::RomTooLarge {
                 size: bytes.len(),
                 capacity: LARGEST_FLASH,
@@ -80,9 +83,14 @@ impl RomImage {
         } else {
             start_of(&bytes[..bytes.len().min(RAW_MARKER_END)])
         };
-        let fits = start
-            .and_then(|start| model_at(start.pc))
-            .ok_or(Error::NotARom)?;
+        let fits =
+            start
+                .and_then(|start| model_at(start.pc))
+                .ok_or(if is_original_ti92(bytes) {
+                    Error::UnsupportedCalculator
+                } else {
+                    Error::NotARom
+                })?;
         let model = match fits {
             CalculatorModel::Ti89 if is_dump => model_of_dump(bytes),
             CalculatorModel::Ti89 => None,
@@ -175,7 +183,28 @@ fn write_hardware_block(flash: &mut [u8], model: CalculatorModel) {
 struct Record<'a> {
     name: &'a [u8],
     device: u8,
+    data_type: u8,
     data: &'a [u8],
+}
+
+impl Record<'_> {
+    /// Why there is no system in it.
+    fn error(&self) -> Error {
+        const SYSTEM_DATA: u8 = 0x23;
+        match (self.device, self.data_type) {
+            (0x88 | 0x98, SYSTEM_DATA) => Error::DamagedRom,
+            (0x88 | 0x98, _) => Error::NotASystem,
+            _ => Error::UnsupportedCalculator,
+        }
+    }
+}
+
+/// Whether this is a dump of a TI-92 without flash, which starts with the first
+/// stack pointer and PC.
+fn is_original_ti92(bytes: &[u8]) -> bool {
+    let is_size = matches!(bytes.len(), 0x10_0000 | 0x20_0000);
+    let vectors = (long(bytes, 0), long(bytes, 4));
+    is_size && matches!(vectors, (Some(1..=0x4_0000), Some(0x20_0000..=0x5F_FFFF)))
 }
 
 /// The record with the system. A license may come before it or enclose it.
@@ -203,6 +232,7 @@ fn record(bytes: &[u8]) -> Option<Record<'_>> {
     Some(Record {
         name,
         device: header[DEVICE],
+        data_type: header[DATA_TYPE],
         data: bytes[DATA..].get(..usize::try_from(size).ok()?)?,
     })
 }
@@ -268,6 +298,7 @@ mod tests {
         record[NAME] = name.len() as u8;
         record[NAME + 1..NAME + 1 + name.len()].copy_from_slice(name.as_bytes());
         record[DEVICE] = device;
+        record[DATA_TYPE] = 0x23;
         record[SIZE..DATA].copy_from_slice(&(data.len() as u32).to_le_bytes());
         record.extend_from_slice(data);
         record
@@ -365,11 +396,26 @@ mod tests {
             Some(Error::DamagedRom)
         );
         assert_eq!(error(TAG), Some(Error::DamagedRom));
+        assert_eq!(error(&vec![0; 5 << 20]), Some(Error::NotARom));
         let (size, capacity) = (5 << 20, 4 << 20);
-        assert_eq!(
-            error(&vec![0; size]),
-            Some(Error::RomTooLarge { size, capacity })
-        );
+        let mut large = vec![0; size];
+        large[SYSTEM..][..PEDROM_89_RAW.len()].copy_from_slice(PEDROM_89_RAW);
+        assert_eq!(error(&large), Some(Error::RomTooLarge { size, capacity }));
+    }
+
+    #[test]
+    fn files_for_other_uses_say_so() {
+        let error = |bytes: &[u8]| RomImage::from_bytes(bytes).err();
+        let ti83 = record("basecode", 0x73, b":02000002");
+        assert_eq!(error(&ti83), Some(Error::UnsupportedCalculator));
+        let mut app = record("cellsheet", 0x98, b"an application");
+        app[DATA_TYPE] = 0x24;
+        assert_eq!(error(&app), Some(Error::NotASystem));
+
+        // The original TI-92: a stack pointer in RAM and a PC in the flash.
+        let mut ti92 = vec![0; 1 << 20];
+        ti92[..8].copy_from_slice(&[0, 0, 0x4C, 0, 0, 0x40, 0x10, 0]);
+        assert_eq!(error(&ti92), Some(Error::UnsupportedCalculator));
     }
 
     #[test]

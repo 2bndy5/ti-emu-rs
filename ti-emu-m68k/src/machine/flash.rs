@@ -42,6 +42,11 @@ impl Flash {
         }
     }
 
+    /// All of the contents, without commands.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     fn index(&self, offset: usize) -> usize {
         offset & (self.bytes.len() - 1)
     }

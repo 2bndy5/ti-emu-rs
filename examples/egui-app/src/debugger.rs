@@ -28,7 +28,9 @@ fn parse(text: &str) -> Option<u32> {
 }
 
 impl Debugger {
-    pub fn show(&mut self, ui: &mut egui::Ui, calculator: &mut Calculator) {
+    /// Returns whether the calculator was reset.
+    pub fn show(&mut self, ui: &mut egui::Ui, calculator: &mut Calculator) -> bool {
+        let mut is_reset = false;
         ui.heading("Debugger");
         ui.horizontal(|ui| {
             let label = if self.is_paused { "Resume" } else { "Pause" };
@@ -38,6 +40,12 @@ impl Debugger {
             let step = ui.add_enabled(self.is_paused, egui::Button::new("Step"));
             if step.clicked() {
                 calculator.step();
+            }
+            if ui.button("Reset").clicked() {
+                match calculator.reset() {
+                    Ok(()) => is_reset = true,
+                    Err(error) => log::error!("{error}"),
+                }
             }
             let state = if calculator.is_asleep() {
                 "Asleep".into()
@@ -64,6 +72,7 @@ impl Debugger {
                 ui.colored_label(ui.visuals().error_fg_color, "Not a number");
             }
         }
+        is_reset
     }
 }
 

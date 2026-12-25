@@ -10,7 +10,11 @@ use std::collections::VecDeque;
 pub(crate) const KEY_CLOCKS: u64 = super::CLOCKS_PER_SECOND / 100 * 6;
 
 /// While this many changes wait, no new press is accepted.
-const FULL: usize = 64;
+const FULL: usize = 1_024;
+
+/// How many changes can wait if there is one less than [`FULL`], and then every
+/// key goes down and up. The keys that are down count as waiting to go up.
+const LONGEST_QUEUE: usize = FULL - 1 + 2 * KeyMask::all().bits().count_ones() as usize;
 
 /// A key that goes down or up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +48,13 @@ impl Keyboard {
         }
     }
 
-    pub fn press(&mut self, keys: KeyMask) {
-        if self.queue.len() < FULL {
+    /// Returns whether there was room.
+    pub fn press(&mut self, keys: KeyMask) -> bool {
+        let has_room = self.queue.len() < FULL;
+        if has_room {
             self.change(keys & !self.wanted, true);
         }
+        has_room
     }
 
     pub fn release(&mut self, keys: KeyMask) {
@@ -125,9 +132,8 @@ impl Saved for Keyboard {
         out.extend(self.down.bits().to_be_bytes());
         out.extend(self.wanted.bits().to_be_bytes());
         out.extend(self.settled_at.iter().flat_map(|time| time.to_be_bytes()));
-        // There are fewer than 256: less than FULL, then a press and a release
-        // of every key.
-        out.push(self.queue.len() as u8);
+        // At most LONGEST_QUEUE.
+        out.extend((self.queue.len() as u16).to_be_bytes());
         out.extend(
             self.queue
                 .iter()
@@ -141,7 +147,9 @@ impl Saved for Keyboard {
         for time in &mut self.settled_at {
             *time = from.u64(LAST_CLOCK)?;
         }
-        let count = usize::from(from.u8()?);
+        let count = usize::from(from.u16()?);
+        let down = self.wanted.bits().count_ones() as usize;
+        ensure(count + down <= LONGEST_QUEUE)?;
         self.queue.clear();
         for _ in 0..count {
             let key = from.u8()?;
@@ -155,7 +163,8 @@ impl Saved for Keyboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY_CLOCKS, Keyboard};
+    use super::{Change, KEY_CLOCKS, Keyboard, LONGEST_QUEUE};
+    use crate::state::{Reader, Saved};
     use crate::{CalculatorModel, KeyMask};
 
     /// Every row hidden but this one.
@@ -279,5 +288,34 @@ mod tests {
             assert!(now < 1_000 * KEY_CLOCKS);
         }
         assert_eq!(keyboard.columns(0), 0xFF);
+    }
+
+    #[test]
+    fn a_long_expression_fits_and_a_full_queue_says_so() {
+        let mut keyboard = keyboard();
+        let mut tap = |key| {
+            let accepted = keyboard.press(key);
+            keyboard.release(key);
+            accepted
+        };
+        assert!((0..500).all(|_| tap(KeyMask::D1)));
+        assert!(!(0..500).all(|_| tap(KeyMask::D1)));
+    }
+
+    #[test]
+    fn a_queue_longer_than_possible_is_not_loaded() {
+        let load = |count| {
+            let mut keyboard = keyboard();
+            let change = Change {
+                key: 0,
+                is_down: true,
+            };
+            keyboard.queue.extend(std::iter::repeat_n(change, count));
+            let mut bytes = Vec::new();
+            keyboard.save(&mut bytes);
+            keyboard.load(&mut Reader::new(&bytes))
+        };
+        assert_eq!(load(LONGEST_QUEUE), Ok(()));
+        assert!(load(LONGEST_QUEUE + 1).is_err());
     }
 }

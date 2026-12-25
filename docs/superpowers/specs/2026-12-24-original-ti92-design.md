@@ -19,6 +19,9 @@ other models, in the library, the example and later in Abacus.
 - The differences are facts in the table of models, not checks for one model all
   over the code.
 
+- The user can choose the CPU's clock speed on every model, so that a custom ROM
+  can compute more in the same time. (Added by Brendan on 2026-12-24.)
+
 ### Non-goals
 
 - The TI-92 II: 2 MB of ROM and 256 KB of RAM. There is no dump to test with. It
@@ -111,14 +114,33 @@ probably do too. ENTER becomes the key at row 9, bit 1 only, on all three.
 
 A key stays down for 60 ms on every model, counted in its own clocks.
 
+### Clock speed
+
+Only the CPU gets faster or slower. The timers, the keyboard, the Titanium's
+clock and the screen keep their real rates, as on the real calculators, where
+they have an oscillator of their own. So a program gets more done between two
+interrupts, and the calculator still switches itself off after the same time.
+
+All time outside of the CPU stays in clocks of the real calculator: `run`,
+`clock` and `clocks_per_second`. An app keeps calling `run` as before, and a
+faster CPU executes more instructions in it. At the real speed nothing changes.
+
+The speed is part of a saved state, since the continuation depends on it.
+`reset` keeps it. A lower speed than 1 MHz counts as 1 MHz, so that no
+instruction takes as long as a millisecond. How fast the computer can go is the
+app's concern.
+
 ## Public API
 
+- `Calculator::set_clock_speed(clocks_per_second: u32)` and
+  `Calculator::clock_speed() -> u32`. It starts at the model's real speed.
 - `CalculatorModel::Ti92`, shown as `TI-92`, and part of `ALL`.
 - `CalculatorModel::clocks_per_second() -> u64`: 10,000,000 for the TI-92 and
   12,000,000 for the others. `run` counts clocks, so apps need it to keep time.
 - `Error::UnsupportedCalculator` stays, for the TI-83 Plus and the TI-92 II.
 - `reset`, `save_state` and `load_state` work as on the other models. Saved
-  states keep version 1, and those of the four present models still load.
+  states keep version 1. States saved before the clock speed was added do not load,
+  which `AGENTS.md` allows before a release.
 
 ## Tests
 

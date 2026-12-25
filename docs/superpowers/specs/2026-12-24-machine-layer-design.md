@@ -119,7 +119,7 @@ trait goes: it has one implementation.
 
 Abacus is on crates.io, which refuses packages that depend on a local folder.
 Before a release with this mode, `m68k-emu` and `ti-emu-m68k` must be published
-there too, and `m68k-emu` needs a licence first. That does not hold up this step.
+there too. That does not hold up this step.
 
 ## Hardware behaviour
 
@@ -322,7 +322,7 @@ Before `ti-emu-m68k` is published:
 
 - Leave the large `C-ref` submodule out of the package, with `exclude` in
   `Cargo.toml`.
-- Publish `m68k-emu` first. Its README lists what that needs.
+- Publish `m68k-emu` first.
 
 ## Left to the builder
 

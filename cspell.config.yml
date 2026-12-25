@@ -11,6 +11,7 @@ words:
   - clippy
   - Deque
   - egui
+  - elif
   - endfor
   - frontends
   - longword
@@ -20,6 +21,7 @@ words:
   - println
   - RUSTFLAGS
   - rustup
+  - striptags
   - thiserror
   - tiemu
   - Tifl

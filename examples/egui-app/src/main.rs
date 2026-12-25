@@ -43,7 +43,12 @@ fn load(rom: PathBuf, model: Option<String>) -> Result<Calculator, String> {
         "titanium" => CalculatorModel::Ti89Ti,
         "ti92plus" => CalculatorModel::Ti92Plus,
         "v200" => CalculatorModel::TiV200,
-        _ => return Err(format!("{name}: use ti89, titanium, ti92plus or v200")),
+        "ti92" => CalculatorModel::Ti92,
+        _ => {
+            return Err(format!(
+                "{name}: use ti89, titanium, ti92, ti92plus or v200"
+            ))
+        }
     };
     Calculator::with_model(image, model).map_err(error)
 }

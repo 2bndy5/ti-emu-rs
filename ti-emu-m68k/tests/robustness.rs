@@ -65,11 +65,16 @@ fn random_programs_never_panic() {
         };
         let rom = RomImage::from_bytes(&system).unwrap();
         let mut calc = Calculator::with_model(rom, model).unwrap();
+        let mut end = 0;
         for _ in 0..4 {
             calc.set_clock_speed(random.next() >> random.below(64));
+            // The same work for the CPU at every speed.
+            let time = 50_000 * model.clocks_per_second() / calc.clock_speed();
             let key = KeyMask::from_bits_truncate(1 << random.below(90));
             calc.press(key);
-            assert!(calc.run(10_000) > 9_000);
+            calc.run(time);
+            end += time;
+            assert!(calc.clock() >= end);
             calc.release(key);
         }
     }

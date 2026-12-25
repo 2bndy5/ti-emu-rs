@@ -24,11 +24,12 @@ These systems start and calculate:
 | TI-89 Titanium | `Ti89Ti` | PedroM 0.81, TI's OS |
 | TI-92 Plus (hardware 2) | `Ti92Plus` | PedroM 0.81 |
 | Voyage 200 | `TiV200` | PedroM 0.81 |
+| TI-92 (the original, with 1 MB of ROM) | `Ti92` | TI's OS of November 1995 |
 
 The CPU, flash, timers, keyboard, screen, sleep, the Titanium's clock and saved
 states are there. Not there yet:
 
-- the original TI-92 and other calculators with hardware 1
+- the TI-92 II, and the TI-89 and TI-92 Plus with hardware 1
 - the link port, which always seems to have no cable
 - shades of gray, which programs make by switching between pictures
 - protection of the flash against writes, and the limits on running programs
@@ -44,11 +45,12 @@ fn main() -> Result<(), ti_emu_m68k::Error> {
     let rom = RomImage::from_path("tests/roms/pedrom89.tib")?;
     let mut calculator = Calculator::with_model(rom, CalculatorModel::Ti89)?;
 
-    // An app runs a little in each frame: 200,000 clocks for 60 frames a second.
-    calculator.run(5 * 12_000_000);
+    // An app runs a little in each frame, such as a 60th of a second.
+    let second = calculator.model().clocks_per_second();
+    calculator.run(5 * second);
     calculator.press(KeyMask::D7);
     calculator.release(KeyMask::D7);
-    calculator.run(12_000_000);
+    calculator.run(second);
 
     let screen = calculator.display();
     for row in screen.pixels().chunks(screen.geometry().width).take(30) {
@@ -63,6 +65,10 @@ fn main() -> Result<(), ti_emu_m68k::Error> {
 way in a browser. `Calculator::save_state` and `load_state` keep a calculator
 between two sessions.
 
+`Calculator::set_clock_speed` makes the CPU faster or slower than the real one,
+for example for a system of your own that computes a lot. Timers, keys and the
+Titanium's clock keep their speed, and so do the clocks that `run` takes.
+
 You need your own copy of TI's systems. Their files are not in this repository.
 
 ## Features
@@ -71,7 +77,7 @@ You need your own copy of TI's systems. Their files are not in this repository.
 
 ## Tests
 
-`cargo test` starts PedroM on all four models and compares the screens with
+`cargo test` starts PedroM on the four models that it supports and compares the screens with
 `tests/screens`. After an intended change, `UPDATE_SCREENS=1 cargo test` writes
 new ones. Look at them before committing.
 
@@ -82,6 +88,8 @@ Tests that need TI's systems are ignored:
 cargo test --release --test boot -- --ignored titanium
 # any system for the Voyage 200
 TI_V200_ROM=path/to/file cargo test --release --test boot -- --ignored voyage
+# a dump of the original TI-92
+TI_92_ROM=path/to/file cargo test --release --test boot -- --ignored original_ti92
 ```
 
 ## License

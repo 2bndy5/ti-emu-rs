@@ -298,7 +298,8 @@ The old modules are deleted at the start, because they do not compile.
 
 Each of these gets its own design.
 
-1. **The original TI-92**, tested with Brendan's ROM backup. It adds hardware 1:
+1. **The original TI-92**, tested with Brendan's ROM backup. It has
+   [its own design](2026-12-24-original-ti92-design.md). It adds hardware 1:
    the timer tick of 427 clocks, the screen address in `$600010`, ROM instead of
    flash, and 128 KB of RAM.
 2. **TI-89 mode in Abacus**, then link cable, grayscale, sound and breakpoints as

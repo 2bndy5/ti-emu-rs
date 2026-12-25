@@ -4,11 +4,12 @@ use egui::{Event, Key};
 use std::time::Duration;
 use ti_emu_m68k::{CalculatorModel, KeyMask};
 
-/// The clocks that pass in this time, at 12 MHz.
+/// The clocks to run in this time.
 ///
 /// After a pause, such as when the window was moved, it does not catch up.
-pub fn clocks_for(elapsed: Duration) -> u64 {
-    elapsed.min(Duration::from_millis(100)).as_micros() as u64 * 12
+pub fn clocks_for(elapsed: Duration, model: CalculatorModel) -> u64 {
+    let micros = elapsed.min(Duration::from_millis(100)).as_micros() as u64;
+    micros * model.clocks_per_second() / 1_000_000
 }
 
 /// The key for a typed character.
@@ -275,10 +276,15 @@ mod tests {
 
     #[test]
     fn a_frame_runs_real_time_but_never_a_burst() {
-        let clocks = |ms| clocks_for(Duration::from_millis(ms));
+        let clocks =
+            |model| [0, 16, 100, 5_000].map(|ms| clocks_for(Duration::from_millis(ms), model));
         assert_eq!(
-            [0, 16, 100, 5_000].map(clocks),
+            clocks(CalculatorModel::Ti89),
             [0, 192_000, 1_200_000, 1_200_000]
+        );
+        assert_eq!(
+            clocks(CalculatorModel::Ti92),
+            [0, 160_000, 1_000_000, 1_000_000]
         );
     }
 
@@ -309,7 +315,11 @@ mod tests {
 
     #[test]
     fn every_key_has_one_button() {
-        for (model, count) in [(CalculatorModel::Ti89Ti, 50), (CalculatorModel::TiV200, 77)] {
+        for (model, count) in [
+            (CalculatorModel::Ti89Ti, 50),
+            (CalculatorModel::TiV200, 77),
+            (CalculatorModel::Ti92, 77),
+        ] {
             let keys: Vec<_> = buttons(model).iter().flat_map(|row| row.iter()).collect();
             let different: HashSet<_> = keys.iter().map(|(_, key)| *key).collect();
             assert_eq!((keys.len(), different.len()), (count, count), "{model}");

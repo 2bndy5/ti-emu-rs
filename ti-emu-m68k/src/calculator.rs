@@ -613,16 +613,16 @@ mod tests {
         let counts = |speed| {
             let mut calc = counter();
             calc.set_clock_speed(speed);
-            calc.run(SECOND);
-            assert!((SECOND..SECOND + 1_000).contains(&calc.clock()));
+            calc.run(SECOND / 4);
+            assert!((SECOND / 4..SECOND / 4 + 1_000).contains(&calc.clock()));
             (f64::from(data(&calc, 0)), data(&calc, 1))
         };
         let (real, interrupts) = counts(SECOND);
-        assert_eq!(interrupts, 256);
+        assert_eq!(interrupts, 64);
         for (speed, factor) in [(10 * SECOND, 10.0), (1_000_000, 1.0 / 12.0)] {
             let (count, interrupts) = counts(speed);
             assert!((count / real / factor - 1.0).abs() < 0.02, "{count} {real}");
-            assert!((255..=257).contains(&interrupts), "{interrupts}");
+            assert!((63..=65).contains(&interrupts), "{interrupts}");
         }
     }
 

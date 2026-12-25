@@ -9,12 +9,16 @@ cargo run --release -p egui-app
 ```
 
 This starts PedroM on a TI-89. To start something else, name a file, and the
-model if the file does not say it: `ti89`, `titanium`, `ti92plus` or `v200`.
+model if the file does not say it: `ti89`, `titanium`, `ti92`, `ti92plus` or
+`v200`.
 
 ```bash
 cargo run --release -p egui-app -- path/to/system.89u
 cargo run --release -p egui-app -- ti-emu-m68k/tests/roms/pedromv2.tib v200
 ```
+
+The CPU speed slider makes the calculator compute up to 10 times as fast as the
+real one. Its timers and clock keep their speed.
 
 ## Keys
 

@@ -120,6 +120,16 @@ fn show_screen(
     ui.image((texture.id(), texture.size_vec2() * scale));
 }
 
+/// Lets the user make the CPU faster than the real one.
+fn choose_speed(ui: &mut egui::Ui, calculator: &mut Calculator) {
+    let real = calculator.model().clocks_per_second();
+    let mut factor = calculator.clock_speed() / real;
+    let slider = egui::Slider::new(&mut factor, 1..=10).text("x CPU speed");
+    if ui.add(slider).changed() {
+        calculator.set_clock_speed(factor * real);
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let elapsed = self.last_frame.elapsed();
@@ -137,7 +147,7 @@ impl eframe::App for App {
 
         read_keyboard(ui, calculator, &mut self.held);
         if !self.debugger.is_paused {
-            calculator.run(clocks_for(elapsed));
+            calculator.run(clocks_for(elapsed, calculator.model()));
         }
         if !self.has_time && calculator.is_asleep() {
             calculator.set_time(seconds_since_1997());
@@ -155,6 +165,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(calculator.model().to_string());
                 ui.add(egui::Slider::new(&mut self.scale, 1.0..=4.0).text("scale"));
+                choose_speed(ui, calculator);
             });
             show_screen(ui, calculator, &mut self.texture, self.scale);
             ui.separator();

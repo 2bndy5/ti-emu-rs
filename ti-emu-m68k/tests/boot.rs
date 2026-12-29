@@ -75,7 +75,20 @@ fn ti_os_calculates_on_the_titanium() {
 fn ti_os_starts_on_the_voyage_200() {
     let file = std::env::var_os("TI_V200_ROM").expect("TI_V200_ROM names the file");
     let rom = RomImage::from_path(file).unwrap();
+    let mut calc = Calculator::with_model(rom, CalculatorModel::TiV200).unwrap();
+    seconds(&mut calc, 40.0);
+    assert_ne!(calc.run_state(), RunState::Halted);
+    assert!(picture(&calc).matches('#').count() > 500);
+}
+
+#[test]
+#[ignore = "needs TI's OS, which cannot be in the repository"]
+fn ti_os_upgrade_detects_the_voyage_200() {
+    let file = std::env::var_os("TI_V200_UPGRADE_ROM")
+        .expect("TI_V200_UPGRADE_ROM names the upgrade file");
+    let rom = RomImage::from_path(file).unwrap();
     let mut calc = Calculator::new(rom).unwrap();
+    assert_eq!(calc.model(), CalculatorModel::TiV200);
     seconds(&mut calc, 40.0);
     assert_ne!(calc.run_state(), RunState::Halted);
     assert!(picture(&calc).matches('#').count() > 500);
@@ -87,6 +100,7 @@ fn ti_os_starts_on_the_ti92_plus() {
     let file = std::env::var_os("TI_92_PLUS_ROM").expect("TI_92_PLUS_ROM names the file");
     let rom = RomImage::from_path(file).unwrap();
     let mut calc = Calculator::new(rom).unwrap();
+    assert_eq!(calc.model(), CalculatorModel::Ti92Plus);
     seconds(&mut calc, 40.0);
     assert_ne!(calc.run_state(), RunState::Halted);
     assert!(picture(&calc).matches('#').count() > 500);

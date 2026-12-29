@@ -21,14 +21,13 @@ web, terminal, or game-engine frontend without changing emulator internals.
 | TI-89 (hardware 2) | `Ti89` | Supported | TI's OS 2.09 (by hand), PedroM 0.81 and 0.83 |
 | TI-89 Titanium | `Ti89Ti` | Supported | TI's OS, PedroM 0.81 |
 | TI-92 (the original, with 1 MB of ROM) | `Ti92` | Supported | TI's OS of November 1995 |
-| TI-92 Plus (hardware 2) | `Ti92Plus` | Experimental | PedroM 0.81 |
-| Voyage 200 | `TiV200` | Experimental | PedroM 0.81 |
+| TI-92 Plus (hardware 2) | `Ti92Plus` | Supported | TI's OS 2.09, PedroM 0.81 |
+| Voyage 200 | `TiV200` | Supported | TI's OS 3.10, PedroM 0.81 |
 | TI-92 II | | Not supported | |
 | TI-89 and TI-92 Plus with hardware 1 | | Not supported | |
 
 "Supported" means that TI's own system was tried. "Experimental" means that no
-copy of TI's system was there to try, and only the free PedroM is tested. If you
-have one, the [ignored test](#tests) for the Voyage 200 tells you whether it works.
+copy of TI's system was there to try, and only the free PedroM is tested.
 
 The CPU, flash, timers, keyboard, screen, sleep, the Titanium's clock and saved
 states are there. Not there yet:
@@ -124,6 +123,10 @@ Tests that need TI's systems are ignored:
 cargo test --release --test boot -- --ignored titanium
 # any system for the Voyage 200
 TI_V200_ROM=path/to/file cargo test --release --test boot -- --ignored voyage
+# an upgrade file for the Voyage 200, which identifies its model
+TI_V200_UPGRADE_ROM=path/to/file.v2u cargo test --release --test boot -- --ignored upgrade_detects_the_voyage
+# an upgrade file for the TI-92 Plus, which identifies its model
+TI_92_PLUS_ROM=path/to/file.9xu cargo test --release --test boot -- --ignored ti92_plus
 # a dump of the original TI-92
 TI_92_ROM=path/to/file cargo test --release --test boot -- --ignored original_ti92
 ```

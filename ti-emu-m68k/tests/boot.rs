@@ -84,8 +84,7 @@ fn ti_os_starts_on_the_voyage_200() {
 #[test]
 #[ignore = "needs TI's OS, which cannot be in the repository"]
 fn ti_os_upgrade_detects_the_voyage_200() {
-    let file = std::env::var_os("TI_V200_UPGRADE_ROM")
-        .expect("TI_V200_UPGRADE_ROM names the upgrade file");
+    let file = std::env::var_os("TI_V200_ROM").expect("TI_V200_ROM names the upgrade file");
     let rom = RomImage::from_path(file).unwrap();
     let mut calc = Calculator::new(rom).unwrap();
     assert_eq!(calc.model(), CalculatorModel::TiV200);

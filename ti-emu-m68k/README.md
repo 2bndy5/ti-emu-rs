@@ -122,11 +122,11 @@ Tests that need TI's systems are ignored:
 # needs examples/TI89Titanium_OS.89u
 cargo test --release --test boot -- --ignored titanium
 # any system for the Voyage 200
-TI_V200_ROM=path/to/file cargo test --release --test boot -- --ignored voyage
+TI_V200_ROM=path/to/file cargo test --release --test boot -- --ignored --exact ti_os_starts_on_the_voyage_200
 # an upgrade file for the Voyage 200, which identifies its model
-TI_V200_UPGRADE_ROM=path/to/file.v2u cargo test --release --test boot -- --ignored upgrade_detects_the_voyage
+TI_V200_ROM=path/to/file.v2u cargo test --release --test boot -- --ignored --exact ti_os_upgrade_detects_the_voyage_200
 # an upgrade file for the TI-92 Plus, which identifies its model
-TI_92_PLUS_ROM=path/to/file.9xu cargo test --release --test boot -- --ignored ti92_plus
+TI_92_PLUS_ROM=path/to/file.9xu cargo test --release --test boot -- --ignored --exact ti_os_starts_on_the_ti92_plus
 # a dump of the original TI-92
 TI_92_ROM=path/to/file cargo test --release --test boot -- --ignored original_ti92
 ```

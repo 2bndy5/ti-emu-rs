@@ -198,8 +198,8 @@ impl<D: M68kDebugger> Calculator<D> {
     ///
     /// A system can turn one on by itself, so counting key presses would not do.
     /// `None` also if the mark is not known, which goes for games, for systems
-    /// other than TI's and PedroM, and for all models but the TI-89 and the
-    /// TI-89 Titanium.
+    /// other than TI's and PedroM, and for the original TI-92. On the TI-92 Plus
+    /// and Voyage 200, TI's systems show no mark while 2nd Z locks capitals.
     #[must_use]
     pub fn modifier(&self) -> Option<Modifier> {
         status::modifier(&self.display)

@@ -50,9 +50,10 @@ What a program or an app can notice:
 - The TI-92, TI-92 Plus and Voyage 200 have more than one ENTER key.
   `KeyMask::ENTER` is one of them, and the others cannot be pressed.
 
-`Calculator::modifier` knows the marks of TI's systems and of PedroM on both
-TI-89 models only. `Calculator::is_busy` knows TI's systems there, since PedroM
-does not show that it works.
+`Calculator::modifier` knows the marks of TI's systems and of PedroM on all models
+but the original TI-92. `Calculator::is_busy` knows TI's systems there, since PedroM
+does not show that it works. TI's systems for the TI-92 Plus and Voyage 200 lock
+capitals with 2nd Z, but show no mark for it.
 
 What to know about files:
 
@@ -127,6 +128,8 @@ TI_V200_ROM=path/to/file cargo test --release --test boot -- --ignored --exact t
 TI_V200_ROM=path/to/file.v2u cargo test --release --test boot -- --ignored --exact ti_os_upgrade_detects_the_voyage_200
 # an upgrade file for the TI-92 Plus, which identifies its model
 TI_92_PLUS_ROM=path/to/file.9xu cargo test --release --test boot -- --ignored --exact ti_os_starts_on_the_ti92_plus
+# the marks of the wide models, with both files
+TI_V200_ROM=path/to/file.v2u TI_92_PLUS_ROM=path/to/file.9xu cargo test --release --test modifier -- --ignored ti92_plus voyage_200
 # a dump of the original TI-92
 TI_92_ROM=path/to/file cargo test --release --test boot -- --ignored original_ti92
 ```
